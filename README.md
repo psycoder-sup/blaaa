@@ -21,7 +21,7 @@
 1. 패널 설정에서 **마이크**, **Device Control and Data Access** (일부 macOS 버전에서는 Accessibility), **입력 모니터링**을 허용합니다. 거부한 마이크 권한은 시스템 설정 → 개인정보 보호 및 보안 → 마이크에서 변경하세요.
 2. **모델 준비**를 눌러 선택 언어 모델을 설치합니다. 최초 Apple 모델 다운로드는 네트워크를 사용하지만 음성 인식은 기기 안에서만 실행합니다. 지원하지 않는 기기·언어·모델 상태는 명시적으로 표시하며 서버 서비스로 전환하지 않습니다.
 3. 권한 변경 후 **키 감시 다시 연결** 또는 앱 재실행. **전용 테스트 필드**에서 먼저 사용하세요.
-4. 대상 텍스트 필드에 커서를 놓고 선택한 Option (기본 왼쪽)을 누른 채 말합니다. ‘듣고 있어요’부터 녹음됩니다. 놓으면 최종 처리 후 입력합니다. **Esc**, 다른 키 입력, 마우스 입력, 앱·필드·선택 범위 변경은 취소합니다. 준비 도중 놓은 경우·권한·입력 대상·오디오 오류는 구체적인 이유를 표시하며 ‘권한 진단’에 최근 세션 단계가 남습니다.
+4. 선택한 Option (기본 왼쪽) 또는 패널의 녹음 버튼을 누른 채 말합니다. ‘듣고 있어요’부터 녹음되며, 누르는 동안 앱이나 커서를 옮겨도 계속 녹음합니다. 놓는 순간의 입력란과 선택 범위를 확인한 뒤 최종 처리합니다. 이후 입력 대상이 바뀌었거나 안전하게 확인할 수 없으면 패널의 **텍스트 복사**로 결과를 가져갈 수 있습니다. **Esc** 또는 패널의 **취소**로 받아쓰기를 취소합니다.
 
 화면의 **여기를 누른 채 말하기** 버튼도 사용할 수 있습니다. 원래 입력 커서를 유지하는 대체 트리거입니다. 화면에는 실제 Option 이벤트 수신 측·횟수·시각이 표시되며, 선택하지 않은 쪽을 누르면 안내합니다. 로컬 단계 기록은 `build/diagnostics/events.log`에 남고 전사 내용·오디오는 기록하지 않습니다.
 
@@ -48,5 +48,7 @@ SpeechAnalyzer / SpeechTranscriber를 우선 사용하며 언어가 미지원이
 `./scripts/test.sh`는 Swift 테스트와 격리된 빌드 안전성 테스트를 실행합니다. 키 선택·동시 누름, 상태 조회 오탐 방지, 반복·빠른 해제·취소·오래된 콜백, 부분/최종 문장 처리, 포커스·보안 필드·범위 변경 차단, 클립보드 복구 정책, 서명 실패 시 앱 보존과 준비본 적용을 검증합니다.
 
 전용 테스트 창의 **앱의 실제 AX 입력 경로 검사 · 녹음 없음**은 프로덕션 캡처·삽입 코드와 필드 읽기를 검사합니다. ‘권한 진단’의 **키 처리 자체 검사**는 시스템에 키를 전송하거나 녹음하지 않습니다. 별도 AppKit/WebKit 테스트 앱에서 웹 입력을 확인하려면 빌드한 뒤 `./scripts/test-insertion-fixture.sh web-rich paste`를 실행하세요. `./scripts/test-speech-fixture.sh`는 정상 실행 중인 앱을 종료한 상태에서 설치된 한국어 Speech 모델과 Yuna 합성 음성으로 연속 세션 및 오디오 준비를 검사합니다. 실제 마이크, 물리 키 입력, 대상 앱에서의 반영은 전용 테스트 필드부터 수동으로 확인하세요.
+
+`./scripts/test-insertion-fixture.sh session-web recreate`는 실제 WebKit 입력란을 받아쓰기 도중 다시 만들고, 놓는 순간의 입력란에 한 번만 붙여넣는지 확인합니다. `session-native`로 AppKit 입력란을 검사할 수 있습니다. 시나리오는 `normal`, `recreate`, `move`, `after-focus`, `after-move`, `after-value`, `cancel`이며, `button-` 접두사를 붙이면 패널 버튼 경로를 사용합니다. 이 검사는 테스트용 인식 결과를 사용하며 마이크를 사용하지 않습니다.
 
 API 근거: [SpeechAnalyzer](https://developer.apple.com/documentation/speech/speechanalyzer), [SpeechTranscriber](https://developer.apple.com/documentation/speech/speechtranscriber), [DictationTranscriber](https://developer.apple.com/documentation/speech/dictationtranscriber), [AssetInventory](https://developer.apple.com/documentation/speech/assetinventory), [AVAudioEngine](https://developer.apple.com/documentation/avfaudio/avaudioengine), [CGEvent tap](https://developer.apple.com/documentation/coregraphics/cgevent/tapcreate(tap:place:options:eventsofinterest:callback:userinfo:)). 설치 SDK 인터페이스와 함께 확인했습니다.

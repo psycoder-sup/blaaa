@@ -46,14 +46,18 @@ import OptionTalkCore
     @Published var inputMonitoring = false
     private var machine = SessionMachine()
     private var preloadedSpeech: PreparedSpeech?
-    private var speech: SpeechSession?
+    private var speech: DictationSpeech?
     private var target: InsertionTarget?
     private var work: Task<Void, Never>?
     private var timeout: Task<Void, Never>?
     private var timer: Timer?
     private var activationObserver: NSObjectProtocol?
     private var sleepObserver: NSObjectProtocol?
+    private let sessionFixture: SessionFixtureConfiguration?
     let keys = GlobalKeys()
+    init(sessionFixture: SessionFixtureConfiguration? = nil) {
+        self.sessionFixture = sessionFixture
+    }
     var showTestField: (() -> Void)?
     var accessibilityLabel: String {
         let version = ProcessInfo.processInfo.operatingSystemVersion
@@ -92,34 +96,42 @@ import OptionTalkCore
         status = "\(shortcut.label)을 누른 채 말하세요"
         refreshPermissions()
         expanded = !UserDefaults.standard.bool(forKey: "onboarded") || !microphone || !accessibility || !inputMonitoring
-        keys.onHold = { [weak self] down in
-            guard let self, !self.buttonSession else { return }
-            if down { self.begin() } else { self.release() }
-        }
-        keys.onInterruption = { [weak self] reason in
-            // The hold button's own mouseDown is expected. Target validation still rejects any cursor change.
-            if self?.buttonSession == true && reason == "마우스 입력으로 취소했습니다." { return }
-            self?.cancel(reason)
-        }
+        configureKeyActions()
         if !keys.start() { status = "키 감시 연결 실패 · 입력 모니터링 권한을 확인해 주세요."; error = true }
         timer = Timer(timeInterval: 0.12, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
                 self.refreshPermissions(); self.keys.reconcile()
-                if self.machine.id != nil {
-                    if !self.microphone || !self.accessibility || (!self.buttonSession && !self.inputMonitoring) { self.cancel("권한 변경으로 취소했습니다.") }
-                    else if self.target?.validate() == false { self.cancel("앱·필드·커서가 바뀌어 취소했습니다.") }
+                switch self.machine.phase {
+                case .preparing, .recording:
+                    if !self.microphone || (!self.buttonSession && !self.inputMonitoring) { self.cancel("권한 변경으로 취소했습니다.") }
+                case .processing:
+                    _ = self.target?.validate()
+                case .idle: break
                 }
             }
         }
         if let timer { RunLoop.main.add(timer, forMode: .common) }
         activationObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in if self?.machine.id != nil { self?.cancel("활성 앱이 바뀌어 취소했습니다.") } }
+            MainActor.assumeIsolated { self?.target?.invalidate() }
         }
         sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.cancel("잠자기로 취소했습니다.") }
         }
         Task { await checkModel(download: false) }
+    }
+    private func configureKeyActions() {
+        keys.onHold = { [weak self] down in
+            guard let self, !self.buttonSession else { return }
+            if down { self.begin() } else { self.release() }
+        }
+        keys.onMissedRelease = { [weak self] in
+            guard let self, !self.buttonSession else { return }
+            // Polling finds the release late, when the release-time caret may already be gone.
+            self.release(captureTarget: false)
+        }
+        keys.onInterruption = { [weak self] reason in self?.cancel(reason) }
+        keys.onEditorInteraction = { [weak self] in self?.target?.invalidate() }
     }
     func refreshPermissions() {
         let mic = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
@@ -145,6 +157,7 @@ import OptionTalkCore
     func requestInput() { _ = CGRequestListenEventAccess(); openPrivacy("Privacy_ListenEvent") }
     func openPrivacy(_ pane: String) { if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") { NSWorkspace.shared.open(url) } }
     func reconnect() {
+        cancel("키 감시 다시 연결로 취소했습니다.")
         refreshPermissions(); keys.stop()
         let connected = keys.start()
         let missing = permissions.missing(accessibilityLabel: accessibilityLabel)
@@ -213,20 +226,24 @@ import OptionTalkCore
     private func begin(fromButton: Bool = false) {
         PipelineDiagnostics.shared.record("SESSION_BEGIN", fields: ["trigger": fromButton ? "button" : "global", "side": shortcut.rawValue])
         trace("\(shortcut.label) 누름")
-        guard !preparingModel else { status = "언어 모델 준비 중입니다. 완료 후 다시 눌러 주세요."; error = true; trace(status); PipelineDiagnostics.shared.record("BLOCKED_MODEL_LOADING"); return }
         guard !busy else { trace("기존 세션 처리 중 · 반복 누름 무시"); PipelineDiagnostics.shared.record("BLOCKED_BUSY"); return }
-        refreshPermissions()
-        guard microphone && accessibility && (fromButton || inputMonitoring) else {
-            status = "필요한 권한: \(permissions.missing(accessibilityLabel: accessibilityLabel).joined(separator: " · "))"; error = true; expanded = true; trace(status); PipelineDiagnostics.shared.record("BLOCKED_PERMISSION"); return
+        guard !preparingModel else { status = "언어 모델 준비 중입니다. 완료 후 다시 눌러 주세요."; error = true; trace(status); PipelineDiagnostics.shared.record("BLOCKED_MODEL_LOADING"); return }
+        let speech: DictationSpeech
+        if let sessionFixture {
+            speech = sessionFixture.speech
+        } else {
+            refreshPermissions()
+            guard microphone && (fromButton || inputMonitoring) else {
+                let missing = [(!microphone, "마이크"), (!fromButton && !inputMonitoring, "입력 모니터링")].compactMap { $0.0 ? $0.1 : nil }
+                status = "필요한 권한: \(missing.joined(separator: " · "))"; error = true; expanded = true; trace(status); PipelineDiagnostics.shared.record("BLOCKED_PERMISSION"); return
+            }
+            guard modelReady else { status = "설정에서 언어 모델을 준비해 주세요."; error = true; expanded = true; trace(status); return }
+            speech = SpeechSession()
         }
-        guard modelReady else { status = "설정에서 언어 모델을 준비해 주세요."; error = true; expanded = true; trace(status); return }
         guard let id = machine.begin() else { return }
         buttonSession = fromButton
-        do { target = try InsertionTarget() }
-        catch { machine.cancel(); buttonSession = false; status = error.localizedDescription; self.error = true; trace(status); PipelineDiagnostics.shared.record("TARGET_CAPTURE_FAILED"); return }
-        text = ""; error = false; busy = true; status = "마이크 준비 중 · \(target?.appName ?? "")"
-        let speech = SpeechSession(); self.speech = speech
-        trace("대상 확인 완료 · 마이크 준비 중")
+        text = ""; error = false; busy = true; status = "마이크 준비 중…"
+        self.speech = speech
         timeout = Task { try? await Task.sleep(nanoseconds: 15_000_000_000); if !Task.isCancelled, self.machine.id == id { self.cancel("마이크 준비 시간이 초과됐습니다. 오디오 장치·모델을 확인해 주세요.") } }
         work = Task { [self] in
             do {
@@ -238,20 +255,19 @@ import OptionTalkCore
                 }) { [weak self] partial in
                     guard self?.machine.id == id else { return }; self?.text = partial
                 }
-                switch machine.completePreparation(id, keyHeld: buttonSession ? buttonHeld : keys.held, targetValid: target?.validate() == true) {
+                switch machine.completePreparation(id, keyHeld: buttonSession ? buttonHeld : keys.held) {
                 case .stale: speech.cancel(); return // A previous cancellation owns its displayed reason.
                 case .keyReleased: fail("마이크 준비 중 \(shortcut.label)이 해제됐습니다. 다시 길게 눌러 주세요.", id: id); return
-                case .targetChanged: fail("마이크 준비 중 입력 대상·커서가 바뀌어 취소했습니다.", id: id); return
                 case .ready: break
                 }
                 timeout?.cancel(); trace("마이크 시작 완료 · 녹음 중")
                 PipelineDiagnostics.shared.record("SESSION_RECORDING")
-                recording = true; status = "듣고 있어요 · 놓으면 입력 · Esc 취소"
+                recording = true; status = "듣고 있어요 · 놓는 시점의 커서에 입력 · Esc 취소"
                 timeout = Task { try? await Task.sleep(nanoseconds: 120_000_000_000); if !Task.isCancelled, self.machine.id == id { self.cancel("2분 제한으로 취소했습니다.") } }
             } catch { if machine.id == id { fail(error.localizedDescription, id: id) } }
         }
     }
-    private func release() {
+    private func release(captureTarget: Bool = true) {
         PipelineDiagnostics.shared.record("SESSION_RELEASE")
         trace("\(shortcut.label) 해제")
         let wasPreparing: Bool
@@ -263,6 +279,20 @@ import OptionTalkCore
             }
             return
         }
+        speech.endInput()
+        // The trigger release chooses the only candidate destination, before speech finalization suspends.
+        var captureFailure: String?
+        if captureTarget {
+            do {
+                target = try InsertionTarget(expectedPID: sessionFixture?.pid)
+                PipelineDiagnostics.shared.record("RELEASE_TARGET_CAPTURED")
+            } catch {
+                captureFailure = error.localizedDescription
+                PipelineDiagnostics.shared.record("RELEASE_TARGET_CAPTURE_FAILED")
+            }
+        } else {
+            captureFailure = "키를 놓은 시점의 입력 대상을 확인하지 못했습니다."
+        }
         recording = false; status = "최종 문장 정리 중…"; timeout?.cancel()
         timeout = Task { try? await Task.sleep(nanoseconds: 15_000_000_000); if !Task.isCancelled, self.machine.id == id { self.cancel("처리 시간이 초과되어 취소했습니다.") } }
         work = Task {
@@ -271,12 +301,14 @@ import OptionTalkCore
                 guard machine.id == id else { return }
                 text = final
                 guard !final.isEmpty else { fail("인식된 음성이 없습니다.", id: id); return }
-                guard let target, target.validate(text: final) else { fail("입력 대상이 바뀌어 삽입하지 않았습니다.", id: id); return }
-                // Stop observers immediately before our own AX mutation; validation remains active until then.
-                target.stopObserving()
+                guard let target else {
+                    fail("\(captureFailure ?? "입력 대상을 확인하지 못했습니다.") 패널에서 텍스트를 복사해 주세요.", id: id)
+                    return
+                }
                 self.target = nil
+                defer { target.stopObserving() }
                 timeout?.cancel()
-                let result = try await target.insert(final, allowPaste: allowPaste)
+                let result = try await target.insert(final, allowPaste: sessionFixture?.allowPaste ?? allowPaste)
                 PipelineDiagnostics.shared.record("INSERT_REQUEST_COMPLETED")
                 guard machine.id == id else { return }
                 _ = machine.finish(id); cancelResources(); status = result; error = false
@@ -285,7 +317,14 @@ import OptionTalkCore
     }
     private func fail(_ message: String, id: UUID) { guard machine.finish(id) else { return }; PipelineDiagnostics.shared.record("SESSION_FAILED"); cancelResources(); status = message; error = true; trace(message) }
     func cancel(_ reason: String = "취소했습니다.") {
-        guard machine.id != nil else { return }; PipelineDiagnostics.shared.record("SESSION_CANCELLED", fields: ["reason": reason == "마우스 입력으로 취소했습니다." ? "mouse" : "focus_key_permission_or_timeout"]); machine.cancel(); cancelResources(); status = reason; error = true; trace(reason)
+        guard machine.id != nil else { return }
+        PipelineDiagnostics.shared.record("SESSION_CANCELLED")
+        text = ""
+        machine.cancel(); cancelResources(); status = reason; error = true; trace(reason)
+    }
+    func armSessionFixture() {
+        precondition(sessionFixture != nil)
+        configureKeyActions()
     }
     private func cancelResources() {
         work?.cancel(); work = nil; timeout?.cancel(); timeout = nil
