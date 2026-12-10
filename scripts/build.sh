@@ -74,7 +74,7 @@ if [[ "$identity" != - ]] && ! security find-identity -v -p codesigning | /usr/b
     print -u2 'The pinned signing identity is unavailable in this shell. Existing app was left untouched; run from an authorized local terminal.'
     exit 1
 fi
-fingerprint="$(shasum -a 256 build/swift/release/OptionTalk Resources/Info.plist)"$'\n'"$identity"
+fingerprint="$(shasum -a 256 build/swift/release/OptionTalk Resources/Info.plist Resources/Blaaa.icns)"$'\n'"$identity"
 if [[ -z "$mode" && -f build/.bundle-inputs && "$(cat build/.bundle-inputs)" == "$fingerprint" ]]; then
     if codesign --verify --strict "$app"; then
         print "Unchanged signed app preserved: $app"
@@ -89,6 +89,7 @@ trap 'rm -rf "$staging"' EXIT
 mkdir -p "$staging/Contents/MacOS" "$staging/Contents/Resources"
 cp build/swift/release/OptionTalk "$staging/Contents/MacOS/OptionTalk"
 cp Resources/Info.plist "$staging/Contents/Info.plist"
+cp Resources/Blaaa.icns "$staging/Contents/Resources/Blaaa.icns"
 codesign --force --sign "$identity" --timestamp=none --identifier local.optiontalk.mac "$staging"
 codesign --verify --strict "$staging"
 if [[ "$mode" == --stage ]]; then
