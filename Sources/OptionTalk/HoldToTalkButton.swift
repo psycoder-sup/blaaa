@@ -11,6 +11,10 @@ final class HoldSurface: NSView {
     var action: ((Bool) -> Void)?
     private var held = false
     override var acceptsFirstResponder: Bool { false }
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func accessibilityLabel() -> String? { "여기를 누른 채 말하기" }
+    override func accessibilityHelp() -> String? { "포인터로 누르고 있는 동안 녹음합니다. 키보드에서는 설정에서 선택한 Option을 길게 누르세요." }
     override var mouseDownCanMoveWindow: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with event: NSEvent) { held = true; needsDisplay = true; action?(true) }

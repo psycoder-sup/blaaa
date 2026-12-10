@@ -91,7 +91,6 @@ import OptionTalkCore
         keys.select(shortcut)
         status = "\(shortcut.label)을 누른 채 말하세요"
         refreshPermissions()
-        expanded = !UserDefaults.standard.bool(forKey: "onboarded") || !microphone || !accessibility || !inputMonitoring
         keys.onHold = { [weak self] down in
             guard let self, !self.buttonSession else { return }
             if down { self.begin() } else { self.release() }
