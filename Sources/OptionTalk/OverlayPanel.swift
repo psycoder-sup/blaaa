@@ -4,12 +4,14 @@ import OptionTalkCore
 import SwiftUI
 
 final class OverlayPanel: NSPanel {
-    private static let positionKey = "overlayPanelAnchor"
-    private static let preferredWidth: CGFloat = 264
+    private static let positionKey = "overlayPanelBottomAnchor"
+    private static let chipSize = CGSize(width: 154, height: 42)
+    private static let expandedSize = CGSize(width: 306, height: 500)
     private let model: AppModel
     private let host: NSHostingView<OverlayView>
     private var layoutSize = CGSize.zero
     private var anchor: PanelAnchor?
+    private var defaultDisplay = NSScreen.main?.panelDisplayID
     private var dragOrigin: (mouse: NSPoint, window: NSPoint)?
 
     override var canBecomeKey: Bool { false }
@@ -17,7 +19,7 @@ final class OverlayPanel: NSPanel {
 
     init(model: AppModel) {
         self.model = model
-        host = NSHostingView(rootView: OverlayView(model: model, width: Self.preferredWidth, heightLimit: 460))
+        host = NSHostingView(rootView: OverlayView(model: model, size: Self.chipSize, resetPosition: {}))
         if let data = UserDefaults.standard.data(forKey: Self.positionKey) {
             anchor = try? JSONDecoder().decode(PanelAnchor.self, from: data)
         }
@@ -39,22 +41,30 @@ final class OverlayPanel: NSPanel {
 
     func fitOnScreen() {
         guard dragOrigin == nil, let primary = NSScreen.screens.first else { return }
-        let preferredScreen = NSScreen.screens.first { $0.panelDisplayID == anchor?.display }
+        let display = anchor?.display ?? defaultDisplay
+        let preferredScreen = NSScreen.screens.first { $0.panelDisplayID == display }
         let screen = preferredScreen ?? primary
         let visible = screen.visibleFrame
-        let size = CGSize(width: min(Self.preferredWidth, visible.width), height: min(460, visible.height))
+        let preferredSize = model.expanded ? Self.expandedSize : Self.chipSize
+        let size = CGSize(width: min(preferredSize.width, visible.width), height: min(preferredSize.height, visible.height))
         if layoutSize != size {
             layoutSize = size
-            host.rootView = OverlayView(model: model, width: size.width, heightLimit: size.height)
+            host.rootView = OverlayView(model: model, size: size, resetPosition: { [weak self] in self?.resetPosition() })
         }
         let position = (preferredScreen == nil ? nil : anchor) ?? PanelAnchor(
             display: screen.panelDisplayID,
-            topLeft: CGPoint(x: visible.maxX - size.width - 28, y: visible.maxY - 28),
+            bottomCenter: CGPoint(x: visible.midX, y: visible.minY + 16),
             visibleFrame: visible
         )
-        let height = model.expanded ? size.height : OverlayView.compactHeight(hasTranscript: !model.text.isEmpty)
-        let targetFrame = position.frame(size: CGSize(width: size.width, height: height), in: visible)
+        let targetFrame = position.frame(size: size, in: visible)
         if frame != targetFrame { setFrame(targetFrame, display: true) }
+    }
+
+    func resetPosition() {
+        defaultDisplay = (screen ?? NSScreen.main)?.panelDisplayID
+        anchor = nil
+        UserDefaults.standard.removeObject(forKey: Self.positionKey)
+        fitOnScreen()
     }
 
     func drag(from mouseDown: NSPoint, to mouse: NSPoint) {
@@ -75,9 +85,9 @@ final class OverlayPanel: NSPanel {
         dragOrigin = nil
         if let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? screen ?? NSScreen.screens.first {
             let visible = screen.visibleFrame
-            let drop = PanelAnchor(display: screen.panelDisplayID, topLeft: CGPoint(x: frame.minX, y: frame.maxY), visibleFrame: visible)
+            let drop = PanelAnchor(display: screen.panelDisplayID, bottomCenter: CGPoint(x: frame.midX, y: frame.minY), visibleFrame: visible)
             let fitted = drop.frame(size: frame.size, in: visible)
-            let saved = PanelAnchor(display: screen.panelDisplayID, topLeft: CGPoint(x: fitted.minX, y: fitted.maxY), visibleFrame: visible)
+            let saved = PanelAnchor(display: screen.panelDisplayID, bottomCenter: CGPoint(x: fitted.midX, y: fitted.minY), visibleFrame: visible)
             anchor = saved
             if let data = try? JSONEncoder().encode(saved) {
                 UserDefaults.standard.set(data, forKey: Self.positionKey)

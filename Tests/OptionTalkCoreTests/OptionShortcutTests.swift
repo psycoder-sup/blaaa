@@ -38,46 +38,44 @@ final class OptionShortcutTests: XCTestCase {
         var watchdog = OptionReleaseWatchdog()
         watchdog.pressed(at: 10)
         for time in [10.01, 10.12, 10.24, 10.34] {
-            XCTAssertFalse(watchdog.shouldCancel(held: true, keyDown: false, rawFlags: 0, side: .left, time: time))
+            XCTAssertFalse(watchdog.detectedRelease(held: true, keyDown: false, rawFlags: 0, side: .left, time: time))
         }
-        XCTAssertFalse(watchdog.shouldCancel(held: true, keyDown: false, rawFlags: 0, side: .left, time: 10.4))
-        XCTAssertFalse(watchdog.shouldCancel(held: true, keyDown: false, rawFlags: 0x80020, side: .left, time: 10.5))
-        XCTAssertFalse(watchdog.shouldCancel(held: true, keyDown: false, rawFlags: 0, side: .left, time: 10.6))
+        XCTAssertFalse(watchdog.detectedRelease(held: true, keyDown: false, rawFlags: 0, side: .left, time: 10.4))
+        XCTAssertFalse(watchdog.detectedRelease(held: true, keyDown: false, rawFlags: 0x80020, side: .left, time: 10.5))
+        XCTAssertFalse(watchdog.detectedRelease(held: true, keyDown: false, rawFlags: 0, side: .left, time: 10.6))
     }
     func testWatchdogRequiresBothSignalsMissingThreeConsecutiveSamples() {
         for side in OptionSide.allCases {
             var watchdog = OptionReleaseWatchdog(); watchdog.pressed(at: 0)
             for i in 1...5 {
-                XCTAssertFalse(watchdog.shouldCancel(held: true, keyDown: false, rawFlags: 0x80000 | side.deviceMask, side: side, time: Double(i)))
-                XCTAssertFalse(watchdog.shouldCancel(held: true, keyDown: true, rawFlags: 0, side: side, time: Double(i)))
+                XCTAssertFalse(watchdog.detectedRelease(held: true, keyDown: false, rawFlags: 0x80000 | side.deviceMask, side: side, time: Double(i)))
+                XCTAssertFalse(watchdog.detectedRelease(held: true, keyDown: true, rawFlags: 0, side: side, time: Double(i)))
             }
-            XCTAssertFalse(watchdog.shouldCancel(held: true, keyDown: false, rawFlags: 0, side: side, time: 6))
-            XCTAssertFalse(watchdog.shouldCancel(held: true, keyDown: false, rawFlags: 0, side: side, time: 7))
-            XCTAssertTrue(watchdog.shouldCancel(held: true, keyDown: false, rawFlags: 0, side: side, time: 8))
+            XCTAssertFalse(watchdog.detectedRelease(held: true, keyDown: false, rawFlags: 0, side: side, time: 6))
+            XCTAssertFalse(watchdog.detectedRelease(held: true, keyDown: false, rawFlags: 0, side: side, time: 7))
+            XCTAssertTrue(watchdog.detectedRelease(held: true, keyDown: false, rawFlags: 0, side: side, time: 8))
         }
     }
     func testPermanentlyUnavailablePollingCannotCancelPhysicalHold() {
         var watchdog = OptionReleaseWatchdog(); watchdog.pressed(at: 0)
         for i in 1...100 {
-            XCTAssertFalse(watchdog.shouldCancel(held: true, keyDown: false, rawFlags: 0, side: .left, time: Double(i)))
+            XCTAssertFalse(watchdog.detectedRelease(held: true, keyDown: false, rawFlags: 0, side: .left, time: Double(i)))
         }
     }
     func testPreparationReturnsExplicitReasonWithoutEnteringRecording() {
         var machine = SessionMachine(); let id = machine.begin()!
-        XCTAssertEqual(machine.completePreparation(id, keyHeld: false, targetValid: true), .keyReleased)
+        XCTAssertEqual(machine.completePreparation(id, keyHeld: false), .keyReleased)
         XCTAssertEqual(machine.phase, .preparing(id))
-        XCTAssertEqual(machine.completePreparation(id, keyHeld: true, targetValid: false), .targetChanged)
-        XCTAssertEqual(machine.phase, .preparing(id))
-        XCTAssertEqual(machine.completePreparation(id, keyHeld: true, targetValid: true), .ready)
+        XCTAssertEqual(machine.completePreparation(id, keyHeld: true), .ready)
         XCTAssertEqual(machine.phase, .recording(id))
     }
     func testRapidReleaseAndNewPressCannotAdoptOldMicrophoneStart() {
         var machine = SessionMachine(); let old = machine.begin()!
         XCTAssertNil(machine.release()); let current = machine.begin()!
-        XCTAssertEqual(machine.completePreparation(old, keyHeld: true, targetValid: true), .stale)
+        XCTAssertEqual(machine.completePreparation(old, keyHeld: true), .stale)
         XCTAssertEqual(machine.phase, .preparing(current))
-        XCTAssertEqual(machine.completePreparation(current, keyHeld: true, targetValid: true), .ready)
+        XCTAssertEqual(machine.completePreparation(current, keyHeld: true), .ready)
         machine.cancel()
-        XCTAssertEqual(machine.completePreparation(current, keyHeld: true, targetValid: true), .stale)
+        XCTAssertEqual(machine.completePreparation(current, keyHeld: true), .stale)
     }
 }

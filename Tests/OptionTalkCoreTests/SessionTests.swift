@@ -66,6 +66,12 @@ final class SessionTests: XCTestCase {
         let emoji = target(value: "😀", location: 2)
         XCTAssertTrue(InsertionPolicy.permits(original: emoji, current: emoji, invalidated: false, text: "말"))
     }
+    func testCanonicallyEquivalentValueChangeStillInvalidatesUTF16Selection() {
+        let original = target(value: "é", location: 1)
+        let current = target(value: "e\u{301}", location: 1)
+        XCTAssertEqual(original.value, current.value)
+        XCTAssertFalse(InsertionPolicy.permits(original: original, current: current, invalidated: false, text: "말"))
+    }
     func testClipboardRestoreDoesNotClobberNewCopy() {
         XCTAssertTrue(InsertionPolicy.shouldRestoreClipboard(ownedChange: 12, currentChange: 12))
         XCTAssertFalse(InsertionPolicy.shouldRestoreClipboard(ownedChange: 12, currentChange: 13))

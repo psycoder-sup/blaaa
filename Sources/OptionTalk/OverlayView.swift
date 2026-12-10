@@ -4,89 +4,118 @@ import SwiftUI
 
 struct OverlayView: View {
     @ObservedObject var model: AppModel
-    let width: CGFloat
-    let heightLimit: CGFloat
+    let size: CGSize
+    let resetPosition: () -> Void
     @State private var showPermissionDiagnostic = false
 
-    static func compactHeight(hasTranscript: Bool) -> CGFloat { hasTranscript ? 219 : 114 }
-
-    private var compactStatus: String {
-        if model.busy || model.error { return model.status }
-        if !model.permissions.missing(accessibilityLabel: model.accessibilityLabel).isEmpty {
-            return "설정에서 필요한 권한을 허용해 주세요."
+    private var chipState: (label: String, symbol: String, tint: Color) {
+        if model.recording { return ("듣는 중", "waveform", .red) }
+        if model.busy { return (model.text.isEmpty ? "처리 중" : "정리 중", "waveform", .teal) }
+        if !model.text.isEmpty { return ("텍스트 보기", "text.bubble", model.error ? .orange : .teal) }
+        if model.error || !model.permissions.missing(accessibilityLabel: model.accessibilityLabel).isEmpty {
+            return ("확인 필요", "exclamationmark.circle.fill", .orange)
         }
-        if !model.modelReady { return model.modelStatus }
-        return model.status
+        if model.preparingModel { return ("준비 중", "mic", .secondary) }
+        if !model.modelReady { return ("모델 준비", "mic", .orange) }
+        return ("OptionTalk", "mic.fill", .teal)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            header
-            HoldToTalkButton { model.holdButton($0) }
-                .frame(height: 30)
-                .help("현재 입력 커서를 유지하며 누르는 동안 녹음합니다.")
-            if model.expanded {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 10) {
-                        status(model.status)
-                        if !model.text.isEmpty { transcript }
-                        Divider()
-                        settings
-                    }
-                    .padding(.trailing, 10)
-                    .padding(.vertical, 4)
-                }
-                .accessibilityLabel("OptionTalk 설정")
-            } else {
-                status(compactStatus)
-                    .lineLimit(2)
-                    .frame(height: 30, alignment: .topLeading)
-                    .help(compactStatus)
-                if !model.text.isEmpty { transcript }
-            }
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 8)
-        .frame(width: width, height: min(heightLimit, model.expanded
-            ? heightLimit : Self.compactHeight(hasTranscript: !model.text.isEmpty)), alignment: .topLeading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 13))
-        .overlay { RoundedRectangle(cornerRadius: 13).strokeBorder(.primary.opacity(0.13)).allowsHitTesting(false) }
+        if model.expanded { expandedPanel } else { chip }
     }
 
-    private var header: some View {
-        HStack(spacing: 7) {
-            HStack(spacing: 6) {
-                Image(systemName: "line.3.horizontal")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-                Text("OptionTalk").font(.system(size: 13, weight: .semibold))
-                Spacer(minLength: 0)
+    private var chip: some View {
+        let state = chipState
+        return HStack(spacing: 0) {
+            grip
+            Button {
+                model.expanded = true
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: state.symbol)
+                        .foregroundStyle(state.tint)
+                    Text(state.label)
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1)
+                    Spacer(minLength: 2)
+                    Image(systemName: "chevron.up")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.leading, 6)
+                .padding(.trailing, 12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 6)
-            .frame(height: 26)
-            .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+            .buttonStyle(.plain)
+            .accessibilityLabel("OptionTalk 펼치기")
+            .accessibilityValue(state.label)
+            .accessibilityHint("전체 상태, 녹음 버튼 및 설정을 엽니다.")
+            .accessibilityIdentifier("OptionTalkExpand")
+            .help("OptionTalk 펼치기")
+        }
+        .padding(.leading, 5)
+        .frame(width: size.width, height: size.height)
+        .background(.regularMaterial, in: Capsule())
+        .overlay { Capsule().strokeBorder(.primary.opacity(0.16)).allowsHitTesting(false) }
+    }
+
+    private var expandedPanel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HoldToTalkButton { model.holdButton($0) }
+                .frame(height: 34)
+                .help("누르고 있는 동안 녹음합니다. 놓는 순간의 입력 커서를 사용합니다.")
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    status(model.status)
+                    if !model.text.isEmpty { transcript }
+                    Divider()
+                    settings
+                }
+                .padding(.trailing, 9)
+                .padding(.vertical, 4)
+            }
+            .accessibilityLabel("OptionTalk 상태 및 설정")
+            Divider()
+            HStack(spacing: 7) {
+                grip
+                Text("OptionTalk").font(.system(size: 13, weight: .semibold))
+                Spacer(minLength: 2)
+                if model.busy {
+                    Button("취소") { model.cancel() }.controlSize(.small)
+                } else {
+                    Text(model.shortcut.badge)
+                        .font(.system(.caption, design: .monospaced))
+                        .accessibilityLabel(model.shortcut.label)
+                }
+                Button {
+                    model.expanded = false
+                } label: {
+                    Label("패널 접기", systemImage: "chevron.down")
+                        .labelStyle(.iconOnly)
+                        .frame(width: 30, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .help("패널 접기")
+                .accessibilityIdentifier("OptionTalkCollapse")
+            }
+        }
+        .padding(10)
+        .frame(width: size.width, height: size.height)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.primary.opacity(0.13)).allowsHitTesting(false) }
+    }
+
+    private var grip: some View {
+        Image(systemName: "line.3.horizontal")
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .frame(width: 27, height: 28)
+            .background(.quaternary, in: Capsule())
             .overlay { PanelDragRegion() }
             .help("이 영역을 끌어 패널 이동")
-            if model.busy {
-                Button("취소") { model.cancel() }.controlSize(.small)
-            } else {
-                Text(model.shortcut.badge)
-                    .font(.system(.caption, design: .monospaced))
-                    .accessibilityLabel(model.shortcut.label)
-            }
-            Button {
-                model.expanded.toggle()
-            } label: {
-                Label(model.expanded ? "설정 닫기" : "설정", systemImage: model.expanded ? "chevron.up" : "gearshape")
-                    .labelStyle(.iconOnly)
-                    .frame(width: 28, height: 26)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.borderless)
-            .help(model.expanded ? "설정 닫기" : "권한 및 언어 설정")
-            .accessibilityIdentifier("OptionTalkSettings")
-        }
+            .accessibilityHidden(true)
     }
 
     private func status(_ message: String) -> some View {
@@ -174,7 +203,7 @@ struct OverlayView: View {
             }
             .font(.caption)
             HStack {
-                Button("설정 닫기") { model.expanded = false }
+                Button("패널 위치 초기화", action: resetPosition)
                 Spacer()
                 Button("종료") { NSApp.terminate(nil) }
             }

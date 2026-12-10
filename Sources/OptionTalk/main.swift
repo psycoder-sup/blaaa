@@ -24,16 +24,18 @@ import OptionTalkCore
             Task { exit(await InsertionFixtureCheck.run(pid: pid, mode: arguments[3]) ? 0 : 1) }
             return
         }
+        if arguments.count == 6, arguments[1] == "--session-fixture", let pid = pid_t(arguments[2]) {
+            let report = URL(fileURLWithPath: arguments[3])
+            Task { exit(await SessionFixtureCheck.run(pid: pid, report: report, scenario: arguments[4], web: arguments[5] == "web") ? 0 : 1) }
+            return
+        }
         if let index = arguments.firstIndex(of: "--speech-fixture"), arguments.count > index + 1 {
             let url = URL(fileURLWithPath: arguments[index + 1])
             Task { await model.runAudioFixture(url); NSApp.terminate(nil) }
             return
         }
         panel = OverlayPanel(model: model)
-        resizeSubscription = Publishers.CombineLatest(
-            model.$expanded.removeDuplicates(),
-            model.$text.map(\.isEmpty).removeDuplicates()
-        ).sink { [weak self] _, _ in
+        resizeSubscription = model.$expanded.removeDuplicates().sink { [weak self] _ in
             DispatchQueue.main.async { self?.panel.fitOnScreen() }
         }
         showPanel()
@@ -41,7 +43,8 @@ import OptionTalkCore
         statusItem.button?.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: "OptionTalk")
         let menu = NSMenu()
         menu.addItem(withTitle: "패널 보기", action: #selector(showPanel), keyEquivalent: "")
-        menu.addItem(withTitle: "설정", action: #selector(showSettings), keyEquivalent: "")
+        menu.addItem(withTitle: "패널 펼치기", action: #selector(expandPanel), keyEquivalent: "")
+        menu.addItem(withTitle: "패널 위치 초기화", action: #selector(resetPanelPosition), keyEquivalent: "")
         menu.addItem(withTitle: "전용 테스트 필드", action: #selector(showTest), keyEquivalent: "")
         menu.addItem(.separator()); menu.addItem(withTitle: "종료", action: #selector(quit), keyEquivalent: "q")
         for item in menu.items { item.target = self }; statusItem.menu = menu
@@ -53,8 +56,12 @@ import OptionTalkCore
         panel.fitOnScreen()
         panel.orderFrontRegardless()
     }
-    @objc func showSettings() {
+    @objc func expandPanel() {
         model.expanded = true
+        showPanel()
+    }
+    @objc func resetPanelPosition() {
+        panel.resetPosition()
         showPanel()
     }
     func applicationDidChangeScreenParameters(_ notification: Notification) {

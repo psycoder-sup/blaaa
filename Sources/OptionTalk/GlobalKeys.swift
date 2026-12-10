@@ -3,7 +3,9 @@ import OptionTalkCore
 
 @MainActor final class GlobalKeys {
     var onHold: ((Bool) -> Void)?
+    var onMissedRelease: (() -> Void)?
     var onInterruption: ((String) -> Void)?
+    var onEditorInteraction: (() -> Void)?
     var onDiagnostic: ((String) -> Void)?
     var onLiveOption: ((Int, Int) -> Void)?
     var onPointerRelease: (() -> Void)?
@@ -67,9 +69,11 @@ import OptionTalkCore
         PipelineDiagnostics.shared.record("TAP_STARTED", fields: ["side": side.rawValue, "enabled": String(connected), "mainThread": String(Thread.isMainThread)])
         return true
     }
-    private func receive(type: CGEventType, code: Int, flags: UInt64) {
+    func receive(type: CGEventType, code: Int, flags: UInt64) {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            gate.reset(); watchdog.reset(); onDiagnostic?("이벤트 탭 비활성화: \(type.rawValue)"); onInterruption?("키 감시가 중단되어 취소했습니다. 다시 눌러 주세요.")
+            let interruptedHold = held
+            gate.reset(); watchdog.reset(); onDiagnostic?("이벤트 탭 비활성화: \(type.rawValue)")
+            if interruptedHold { onInterruption?("키 감시가 중단되어 취소했습니다. 다시 눌러 주세요.") }
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }; return
         }
         if type == .leftMouseUp { onPointerRelease?(); return }
@@ -79,18 +83,18 @@ import OptionTalkCore
                 if held { watchdog.pressed(at: ProcessInfo.processInfo.systemUptime) } else { watchdog.reset() }
                 onHold?(held)
             }
-        } else if type == .keyDown {
-            onInterruption?(code == 53 ? "취소했습니다." : "키보드 입력으로 취소했습니다.")
-        } else { onInterruption?("마우스 입력으로 취소했습니다.") }
+        } else if type == .keyDown && code == 53 {
+            onInterruption?("취소했습니다.")
+        } else { onEditorInteraction?() }
     }
     /// Recover a missed release instead of leaving the microphone running indefinitely.
     func reconcile() {
         let keyDown = CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(side.keyCode))
         let flags = CGEventSource.flagsState(.combinedSessionState).rawValue
-        if watchdog.shouldCancel(held: held, keyDown: keyDown, rawFlags: flags, side: side, time: ProcessInfo.processInfo.systemUptime) {
+        if watchdog.detectedRelease(held: held, keyDown: keyDown, rawFlags: flags, side: side, time: ProcessInfo.processInfo.systemUptime) {
             gate.reset(); watchdog.reset()
             onDiagnostic?("해제 감시: keyState=false, flags=0x\(String(flags, radix: 16)), 3회 연속")
-            onInterruption?("\(side.label) 상태가 연속으로 해제되어 안전하게 취소했습니다.")
+            onMissedRelease?()
         }
     }
     func stop() {

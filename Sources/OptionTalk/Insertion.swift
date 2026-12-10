@@ -58,13 +58,13 @@ import OptionTalkCore
     private(set) var invalidated = false
     private var observer: AXObserver?
     private var watched: [(AXUIElement, String)] = []
-    var appName: String
-    init() throws {
+    init(expectedPID: pid_t? = nil) throws {
         guard AXIsProcessTrusted() else { throw TalkError("손쉬운 사용 권한이 필요합니다.") }
-        guard let app = NSWorkspace.shared.frontmostApplication, let element = AX.focused(),
+        guard let app = NSWorkspace.shared.frontmostApplication,
+              expectedPID == nil || app.processIdentifier == expectedPID,
+              let element = AX.focused(),
               let window = AX.element(element, kAXWindowAttribute) else { throw TalkError("입력할 텍스트 필드에 커서를 놓아 주세요.") }
         pid = app.processIdentifier; self.element = element; self.window = window
-        appName = app.localizedName ?? "대상 앱"
         var elementPID: pid_t = 0
         AXUIElementGetPid(element, &elementPID)
         guard elementPID == pid else { throw TalkError("입력 대상 앱이 일치하지 않습니다.") }
@@ -103,7 +103,7 @@ import OptionTalkCore
     }
     func invalidate() { invalidated = true }
     func validate(text: String = "check") -> Bool {
-        guard !invalidated, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+        guard !invalidated, AXIsProcessTrusted(), NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
               let focused = AX.focused(), CFEqual(focused, element),
               let currentWindow = AX.element(focused, kAXWindowAttribute), CFEqual(currentWindow, window),
               let current = try? Self.fingerprint(pid: pid, element: focused) else { invalidated = true; return false }
@@ -118,11 +118,11 @@ import OptionTalkCore
         observer = nil; watched = []
     }
     func insert(_ text: String, allowPaste: Bool, forceSelectedTextForFixture: Bool = false) async throws -> String {
-        guard validate(text: text) else { throw TalkError("입력 대상이나 커서가 바뀌어 삽입하지 않았습니다.") }
+        guard validate(text: text) else { throw TalkError("입력 대상이나 커서가 바뀌었습니다. 패널에서 텍스트를 복사해 주세요.") }
         let updatedValue = NSMutableString(string: initial.value)
         updatedValue.replaceCharacters(in: NSRange(location: initial.location, length: initial.length), with: text)
         let expected = updatedValue as String
-        guard expected != initial.value else { return "선택한 텍스트가 이미 인식 결과와 같습니다." }
+        guard !expected.utf16.elementsEqual(initial.value.utf16) else { return "선택한 텍스트가 이미 인식 결과와 같습니다." }
 
         let web = AX.isWebContent(element)
         let selectedTextWritable = AX.settable(element, kAXSelectedTextAttribute)
@@ -133,7 +133,7 @@ import OptionTalkCore
             let result = AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFString)
             PipelineDiagnostics.shared.record("AX_INSERT_RESPONSE", fields: ["pid": String(pid), "code": String(result.rawValue), "web": String(web)])
             // Any issued write can be asynchronous. Read it back, but never send a second write.
-            if AX.get(element, kAXValueAttribute) as? String != expected {
+            if (AX.get(element, kAXValueAttribute) as? String)?.utf16.elementsEqual(expected.utf16) != true {
                 try await Task.sleep(nanoseconds: 180_000_000)
             }
             if verifyValue(expected, route: "ax", textLength: text.count) {
@@ -188,7 +188,7 @@ import OptionTalkCore
     }
     private func verifyValue(_ expected: String, route: String, textLength: Int) -> Bool {
         let actual = AX.get(element, kAXValueAttribute) as? String
-        if actual == expected {
+        if actual?.utf16.elementsEqual(expected.utf16) == true {
             PipelineDiagnostics.shared.record("AX_INSERT_VERIFIED", fields: ["pid": String(pid), "characters": String(textLength), "route": route])
             return true
         }
