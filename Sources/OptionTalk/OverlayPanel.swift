@@ -6,6 +6,7 @@ import SwiftUI
 final class OverlayPanel: NSPanel {
     private static let positionKey = "overlayPanelBottomAnchor"
     private static let chipSize = CGSize(width: 154, height: 42)
+    private static let chipEffectPadding: CGFloat = 2
     private static let expandedSize = CGSize(width: 306, height: 500)
     private let model: AppModel
     private let host: NSHostingView<OverlayView>
@@ -60,7 +61,9 @@ final class OverlayPanel: NSPanel {
             bottomCenter: CGPoint(x: visible.midX, y: visible.minY + 16),
             visibleFrame: visible
         )
-        let targetFrame = position.frame(size: size, in: visible)
+        // Liquid Glass draws beyond the capsule. Give its antialiased edge room in the window.
+        let padding = model.expanded ? 0 : Self.chipEffectPadding
+        let targetFrame = position.frame(size: size, in: visible).insetBy(dx: -padding, dy: -padding)
         if frame != targetFrame { setFrame(targetFrame, display: true) }
     }
 
@@ -89,8 +92,9 @@ final class OverlayPanel: NSPanel {
         dragOrigin = nil
         if let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? screen ?? NSScreen.screens.first {
             let visible = screen.visibleFrame
-            let drop = PanelAnchor(display: screen.panelDisplayID, bottomCenter: CGPoint(x: frame.midX, y: frame.minY), visibleFrame: visible)
-            let fitted = drop.frame(size: frame.size, in: visible)
+            let contentBottomCenter = CGPoint(x: frame.midX, y: frame.midY - layoutSize.height / 2)
+            let drop = PanelAnchor(display: screen.panelDisplayID, bottomCenter: contentBottomCenter, visibleFrame: visible)
+            let fitted = drop.frame(size: layoutSize, in: visible)
             let saved = PanelAnchor(display: screen.panelDisplayID, bottomCenter: CGPoint(x: fitted.midX, y: fitted.minY), visibleFrame: visible)
             anchor = saved
             if let data = try? JSONEncoder().encode(saved) {
