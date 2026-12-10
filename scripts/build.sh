@@ -3,13 +3,22 @@ set -euo pipefail
 cd "${0:A:h:h}"
 export CLANG_MODULE_CACHE_PATH="$PWD/build/module-cache"
 export SWIFTPM_MODULECACHE_OVERRIDE="$PWD/build/module-cache"
-app="$PWD/build/OptionTalk.app"
-pending="$PWD/build/pending/OptionTalk.app"
+app="$PWD/build/Blaaa.app"
+# Updating an existing installation in place preserves its permission path.
+if [[ ! -d "$app" && -d build/OptionTalk.app ]]; then
+    app="$PWD/build/OptionTalk.app"
+fi
+pending="$PWD/build/pending/${app:t}"
 mode="${1:-}"
+
+if [[ "$mode" == --app-path ]]; then
+    print -r -- "$app"
+    exit 0
+fi
 
 ensure_not_running() {
     if pgrep -x OptionTalk >/dev/null; then
-        print -u2 'Quit OptionTalk before replacing its bundle. Existing app and permission identity were left untouched.'
+        print -u2 'Quit Blaaa before replacing its bundle. Existing app and permission identity were left untouched.'
         exit 1
     elif (( $? != 1 )); then
         print -u2 'Cannot check running processes. Existing app was left untouched; run from an authorized local terminal.'
@@ -75,7 +84,7 @@ if [[ -z "$mode" && -f build/.bundle-inputs && "$(cat build/.bundle-inputs)" == 
     exit 1
 fi
 if [[ -z "$mode" ]]; then ensure_not_running; fi
-staging="$PWD/build/OptionTalk-staging-$$.app"
+staging="$PWD/build/Blaaa-staging-$$.app"
 trap 'rm -rf "$staging"' EXIT
 mkdir -p "$staging/Contents/MacOS" "$staging/Contents/Resources"
 cp build/swift/release/OptionTalk "$staging/Contents/MacOS/OptionTalk"

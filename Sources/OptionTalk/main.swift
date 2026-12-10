@@ -40,13 +40,13 @@ import OptionTalkCore
         }
         showPanel()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        statusItem.button?.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: "OptionTalk")
+        statusItem.button?.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: "Blaaa")
         let menu = NSMenu()
         menu.addItem(withTitle: "패널 보기", action: #selector(showPanel), keyEquivalent: "")
         menu.addItem(withTitle: "패널 펼치기", action: #selector(expandPanel), keyEquivalent: "")
         menu.addItem(withTitle: "패널 위치 초기화", action: #selector(resetPanelPosition), keyEquivalent: "")
         menu.addItem(withTitle: "전용 테스트 필드", action: #selector(showTest), keyEquivalent: "")
-        menu.addItem(.separator()); menu.addItem(withTitle: "종료", action: #selector(quit), keyEquivalent: "q")
+        menu.addItem(.separator()); menu.addItem(withTitle: "Blaaa 종료", action: #selector(quit), keyEquivalent: "q")
         for item in menu.items { item.target = self }; statusItem.menu = menu
         model.showTestField = { [weak self] in self?.showTest() }
         model.launch()
@@ -72,7 +72,7 @@ import OptionTalkCore
         model.cancel("테스트 필드를 열었습니다.")
         if testWindow == nil {
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 300), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-            window.title = "OptionTalk 전용 테스트 필드"; window.isReleasedWhenClosed = false
+            window.title = "Blaaa 전용 테스트 필드"; window.isReleasedWhenClosed = false
             let scroll = NSScrollView(frame: NSRect(x: 20, y: 20, width: 520, height: 260)); scroll.autoresizingMask = [.width, .height]; scroll.hasVerticalScroller = true
             scroll.frame.size.height = 215
             let text = NSTextView(frame: scroll.bounds); text.isRichText = false; text.font = .systemFont(ofSize: 18)
@@ -102,7 +102,7 @@ import OptionTalkCore
                     }
                     let details = AX.describe(target.element)
                     target.stopObserving()
-                    let marker = " [OptionTalk AX 경로 확인]"
+                    let marker = " [Blaaa AX 경로 확인]"
                     _ = try await target.insert(marker, allowPaste: false)
                     guard field.string.hasSuffix(marker) else { throw TalkError("AX 삽입 후 전용 필드 읽기 검증에 실패했습니다.") }
                     model.reportDedicatedCheck("실제 AX 캡처·삽입·읽기 검사 통과 · \(details)", passed: true)

@@ -46,6 +46,17 @@ class BuildScriptSafetyTests(unittest.TestCase):
         installed = self.run_build("--install-staged")
         self.assertEqual(installed.returncode, 0, installed.stderr)
         self.assertEqual(self.old.read_text(), "new executable")
+        self.assertFalse((self.root / "build/Blaaa.app").exists())
+
+    def test_fresh_build_uses_blaaa_bundle_name(self):
+        shutil.rmtree(self.root / "build/OptionTalk.app")
+        built = self.run_build()
+        self.assertEqual(built.returncode, 0, built.stderr)
+        bundle = self.root / "build/Blaaa.app"
+        self.assertEqual((bundle / "Contents/MacOS/OptionTalk").read_text(), "new executable")
+        resolved = self.run_build("--app-path")
+        self.assertEqual(resolved.returncode, 0, resolved.stderr)
+        self.assertEqual(resolved.stdout.strip(), str(bundle))
 
     def assert_preserved(self, result):
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)

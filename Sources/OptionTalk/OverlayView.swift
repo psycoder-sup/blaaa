@@ -17,7 +17,7 @@ struct OverlayView: View {
         }
         if model.preparingModel { return ("준비 중", "mic", .secondary) }
         if !model.modelReady { return ("모델 준비", "mic", .orange) }
-        return ("OptionTalk", "mic.fill", .teal)
+        return ("Blaaa", "mic.fill", .teal)
     }
 
     var body: some View {
@@ -48,11 +48,11 @@ struct OverlayView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("OptionTalk 펼치기")
+            .accessibilityLabel("Blaaa 펼치기")
             .accessibilityValue(state.label)
             .accessibilityHint("전체 상태, 녹음 버튼 및 설정을 엽니다.")
             .accessibilityIdentifier("OptionTalkExpand")
-            .help("OptionTalk 펼치기")
+            .help("Blaaa 펼치기")
         }
         .padding(.leading, 5)
         .frame(width: size.width, height: size.height)
@@ -75,11 +75,11 @@ struct OverlayView: View {
                 .padding(.trailing, 9)
                 .padding(.vertical, 4)
             }
-            .accessibilityLabel("OptionTalk 상태 및 설정")
+            .accessibilityLabel("Blaaa 상태 및 설정")
             Divider()
             HStack(spacing: 7) {
                 grip
-                Text("OptionTalk").font(.system(size: 13, weight: .semibold))
+                Text("Blaaa").font(.system(size: 13, weight: .semibold))
                 Spacer(minLength: 2)
                 if model.busy {
                     Button("취소") { model.cancel() }.controlSize(.small)

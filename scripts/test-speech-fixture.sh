@@ -1,11 +1,12 @@
 #!/bin/zsh
 set -euo pipefail
 cd "${0:A:h:h}"
-bundle="${1:-$PWD/build/OptionTalk.app}"
+app="$(./scripts/build.sh --app-path)"
+bundle="${1:-$app}"
 variant="${2:-warm}"
-if [[ "${bundle:A}" == "$PWD/build/OptionTalk.app" ]]; then
+if [[ "${bundle:A}" == "$app" ]]; then
     if pgrep -x OptionTalk >/dev/null; then
-        print -u2 'Quit OptionTalk before testing the canonical bundle, or pass an isolated bundle path.'
+        print -u2 'Quit Blaaa before testing the canonical bundle, or pass an isolated bundle path.'
         exit 1
     elif (( $? != 1 )); then
         exit 1
