@@ -18,13 +18,20 @@ enum LocalModule {
     }
     static func select(_ identifier: String) async throws -> LocalModule {
         let requested = Locale(identifier: identifier)
-        if SpeechTranscriber.isAvailable, let locale = await SpeechTranscriber.supportedLocale(equivalentTo: requested) {
-            return .speech(SpeechTranscriber(locale: locale, preset: .progressiveTranscription))
-        }
-        if let locale = await DictationTranscriber.supportedLocale(equivalentTo: requested) {
-            return .dictation(DictationTranscriber(locale: locale, preset: .progressiveShortDictation))
-        }
+        if let module = await speech(for: requested) { return module }
+        if let module = await dictation(for: requested) { return module }
         throw TalkError("이 기기의 \(identifier) 온디바이스 음성 인식을 지원하지 않습니다. 원격 인식은 사용하지 않습니다.")
+    }
+
+    static func speech(for requested: Locale) async -> LocalModule? {
+        guard SpeechTranscriber.isAvailable,
+              let locale = await SpeechTranscriber.supportedLocale(equivalentTo: requested) else { return nil }
+        return .speech(SpeechTranscriber(locale: locale, preset: .progressiveTranscription))
+    }
+
+    static func dictation(for requested: Locale) async -> LocalModule? {
+        guard let locale = await DictationTranscriber.supportedLocale(equivalentTo: requested) else { return nil }
+        return .dictation(DictationTranscriber(locale: locale, preset: .progressiveShortDictation))
     }
 }
 
@@ -103,7 +110,11 @@ final class AudioBridge: @unchecked Sendable {
         configuration = (module, analyzer, format)
     }
 
-    static func make(module: LocalModule, preload: Bool) async throws -> PreparedSpeech {
+    static func make(
+        module: LocalModule,
+        preload: Bool,
+        configure: ((SpeechAnalyzer) async throws -> Void)? = nil
+    ) async throws -> PreparedSpeech {
         guard await AssetInventory.status(forModules: [module.module]) == .installed else {
             throw TalkError("언어 모델이 설치되지 않았습니다. ‘모델 준비’를 먼저 눌러 주세요.")
         }
@@ -113,6 +124,7 @@ final class AudioBridge: @unchecked Sendable {
         }
         let options = SpeechAnalyzer.Options(priority: .userInitiated, modelRetention: .processLifetime)
         let analyzer = SpeechAnalyzer(modules: [module.module], options: options)
+        try await configure?(analyzer)
         if preload { try await analyzer.prepareToAnalyze(in: format) }
         try Task.checkCancellation()
         return PreparedSpeech(module: module, analyzer: analyzer, format: format)
@@ -191,20 +203,43 @@ final class AudioBridge: @unchecked Sendable {
     }
     func runFixture(locale: String, preloaded: PreparedSpeech?, url: URL, firstInputDelay: Duration) async throws -> String {
         try await prepare(locale: locale, preloaded: preloaded, onFailure: { _ in }, update: { _ in })
+        return try await feedFixture(url: url, firstInputDelay: firstInputDelay)
+    }
+
+    private func feedFixture(url: URL, firstInputDelay: Duration, onFirstBuffer: () -> Void = {}) async throws -> String {
         guard let bridge else { throw TalkError("오디오 입력 연결을 만들지 못했습니다.") }
         async let ready: Void = bridge.waitForFirstInput(timeout: .seconds(3))
         try await Task.sleep(for: firstInputDelay)
         guard firstInputDelay == .zero || !bridge.hasInput else { throw TalkError("파일을 읽기 전에 입력이 준비됐습니다.") }
         let file = try AVAudioFile(forReading: url)
         guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 4096) else { throw TalkError("파일 버퍼를 만들지 못했습니다.") }
+        var firstBuffer = true
         while file.framePosition < file.length {
             try Task.checkCancellation(); try file.read(into: buffer)
+            if firstBuffer {
+                onFirstBuffer()
+                firstBuffer = false
+            }
             bridge.feed(buffer); await Task.yield()
         }
         try await ready
         PipelineDiagnostics.shared.record("FIXTURE_INPUT_FINISHED", fields: ["frames": String(file.length)])
         return try await finish()
     }
+
+    #if DEBUG && OPTIONTALK_SPEECH_COMPARISON
+    func measureFixture(prepared: PreparedSpeech, url: URL) async throws -> (text: String, first: Duration?, final: Duration) {
+        var start: ContinuousClock.Instant?
+        var first: Duration?
+        try await prepare(locale: SpeechComparison.locale, preloaded: prepared, onFailure: { _ in }) { text in
+            guard first == nil, let start, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            first = start.duration(to: .now)
+        }
+        let text = try await feedFixture(url: url, firstInputDelay: .zero) { start = .now }
+        guard let start else { throw TalkError("비교 파일에 오디오가 없습니다.") }
+        return (text, first, start.duration(to: .now))
+    }
+    #endif
 
     func checkEmptyInput(locale: String, quickRelease: Bool) async throws {
         try await prepare(locale: locale, onFailure: { _ in }, update: { _ in })

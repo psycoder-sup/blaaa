@@ -49,4 +49,20 @@ SpeechAnalyzer / SpeechTranscriber를 우선 사용하며 언어가 미지원이
 
 전용 테스트 창의 **앱의 실제 AX 입력 경로 검사 · 녹음 없음**은 프로덕션 캡처·삽입 코드와 필드 읽기를 검사합니다. ‘권한 진단’의 **키 처리 자체 검사**는 시스템에 키를 전송하거나 녹음하지 않습니다. 별도 AppKit/WebKit 테스트 앱에서 웹 입력을 확인하려면 빌드한 뒤 `./scripts/test-insertion-fixture.sh web-rich paste`를 실행하세요. `./scripts/test-speech-fixture.sh`는 정상 실행 중인 앱을 종료한 상태에서 설치된 한국어 Speech 모델과 Yuna 합성 음성으로 연속 세션 및 오디오 준비를 검사합니다. 실제 마이크, 물리 키 입력, 대상 앱에서의 반영은 전용 테스트 필드부터 수동으로 확인하세요.
 
+### 한국어 음성 모델 비교
+
+별도의 디버그 앱에서 SpeechTranscriber와 DictationTranscriber를 선택하거나, 같은 파일로 SpeechTranscriber → DictationTranscriber(힌트 끔) → DictationTranscriber(힌트 켬)을 연속 실행할 수 있습니다. 앱은 마이크 또는 전역 키를 감시하거나 다른 앱에 입력하지 않습니다. 번들 ID는 `local.optiontalk.mac.speech-debug`이며 일반 OptionTalk와 함께 실행할 수 있습니다.
+
+```sh
+./scripts/build-speech-comparison.sh
+open build/speech-comparison/OptionTalkSpeechDebug.app
+
+# 같은 번들의 합성 음성을 사용해 세 가지 결과를 터미널에 출력
+build/speech-comparison/OptionTalkSpeechDebug.app/Contents/MacOS/OptionTalkDebug --speech-comparison
+```
+
+빌드에는 macOS의 Yuna 음성이 필요합니다. 재현용 문장은 [KoreanComparison.txt](Tests/SpeechComparison/KoreanComparison.txt)에 있습니다. 모델이 설치되지 않았으면 앱의 **선택 모델 설치** 버튼 또는 CLI의 `--speech-comparison --install-models`로 Apple에서 내려받을 수 있습니다. 기기나 언어가 미지원이면 해당 모델에 오류를 표시합니다. DictationTranscriber의 기본 힌트는 파일의 이름과 고유명사이며, 쉼표로 구분한 짧은 단어나 구절로 바꿀 수 있습니다. [Apple AnalysisContext 문서](https://developer.apple.com/documentation/speech/analysiscontext/contextualstrings)
+
+각 실행은 새 모듈과 분석기를 준비한 후 같은 파일의 PCM 버퍼를 가능한 속도로 전달합니다. 첫 결과 시간은 첫 버퍼 전달 직전부터 비어 있지 않은 첫 전사(부분 또는 최종)를 받을 때까지, 최종 시간은 같은 시작점부터 최종 전사가 처리될 때까지입니다. 파일 재생 시간이나 모델 설치·사전 로딩 시간은 비교 지표에 포함되지 않습니다. 항목별 점수는 공백과 구두점 제거 후 전사에 나타난 기준 문자열 수입니다. 합성 음성 한 개의 결과이며 실행 순서와 시스템 모델 캐시가 시간에 영향을 줄 수 있습니다.
+
 API 근거: [SpeechAnalyzer](https://developer.apple.com/documentation/speech/speechanalyzer), [SpeechTranscriber](https://developer.apple.com/documentation/speech/speechtranscriber), [DictationTranscriber](https://developer.apple.com/documentation/speech/dictationtranscriber), [AssetInventory](https://developer.apple.com/documentation/speech/assetinventory), [AVAudioEngine](https://developer.apple.com/documentation/avfaudio/avaudioengine), [CGEvent tap](https://developer.apple.com/documentation/coregraphics/cgevent/tapcreate(tap:place:options:eventsofinterest:callback:userinfo:)). 설치 SDK 인터페이스와 함께 확인했습니다.

@@ -3,6 +3,12 @@ import SwiftUI
 import Combine
 import OptionTalkCore
 
+#if DEBUG && OPTIONTALK_SPEECH_COMPARISON
+MainActor.assumeIsolated {
+    SpeechComparisonApp.run()
+}
+#else
+
 final class OverlayPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
@@ -183,3 +189,4 @@ MainActor.assumeIsolated {
     app.run()
     withExtendedLifetime(delegate) {}
 }
+#endif
