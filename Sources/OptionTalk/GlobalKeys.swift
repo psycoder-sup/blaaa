@@ -71,7 +71,9 @@ import OptionTalkCore
     }
     func receive(type: CGEventType, code: Int, flags: UInt64) {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            gate.reset(); watchdog.reset(); onDiagnostic?("이벤트 탭 비활성화: \(type.rawValue)"); onInterruption?("키 감시가 중단되어 취소했습니다. 다시 눌러 주세요.")
+            let interruptedHold = held
+            gate.reset(); watchdog.reset(); onDiagnostic?("이벤트 탭 비활성화: \(type.rawValue)")
+            if interruptedHold { onInterruption?("키 감시가 중단되어 취소했습니다. 다시 눌러 주세요.") }
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }; return
         }
         if type == .leftMouseUp { onPointerRelease?(); return }

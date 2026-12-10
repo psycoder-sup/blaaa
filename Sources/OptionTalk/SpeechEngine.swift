@@ -127,6 +127,7 @@ final class AudioBridge: @unchecked Sendable {
 
 @MainActor protocol DictationSpeech {
     func start(locale: String, preloaded: PreparedSpeech?, onFailure: @escaping (String) -> Void, update: @escaping (String) -> Void) async throws
+    func endInput()
     func finish() async throws -> String
     func cancel()
 }
@@ -137,6 +138,7 @@ final class AudioBridge: @unchecked Sendable {
     private var bridge: AudioBridge?
     private var results: Task<Void, Error>?
     private var tapped = false
+    private var receivedInput = false
     private var cancelled = false
     private(set) var transcript = Transcript()
 
@@ -251,10 +253,14 @@ final class AudioBridge: @unchecked Sendable {
         if tapped { engine.stop(); engine.inputNode.removeTap(onBus: 0); tapped = false }
         bridge?.end(); bridge = nil
     }
-    func finish() async throws -> String {
-        guard bridge?.hasInput == true else { throw TalkError("녹음된 오디오가 없습니다. 마이크 입력을 확인해 주세요.") }
-        PipelineDiagnostics.shared.record("FINALIZE_BEGIN")
+    func endInput() {
+        if bridge?.hasInput == true { receivedInput = true }
         stopAudio()
+    }
+    func finish() async throws -> String {
+        endInput()
+        guard receivedInput else { throw TalkError("녹음된 오디오가 없습니다. 마이크 입력을 확인해 주세요.") }
+        PipelineDiagnostics.shared.record("FINALIZE_BEGIN")
         guard let analyzer else { throw TalkError("음성 세션이 시작되지 않았습니다.") }
         try await analyzer.finalizeAndFinishThroughEndOfInput()
         try await results?.value

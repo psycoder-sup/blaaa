@@ -279,6 +279,7 @@ import OptionTalkCore
             }
             return
         }
+        speech.endInput()
         // The trigger release chooses the only candidate destination, before speech finalization suspends.
         var captureFailure: String?
         if captureTarget {

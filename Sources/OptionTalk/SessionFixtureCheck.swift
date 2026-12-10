@@ -10,12 +10,16 @@ struct SessionFixtureConfiguration {
     static let transcript = "한🙂"
     var finalized = false
     private(set) var finishCount = 0
+    private(set) var inputEnded = false
 
     func start(locale: String, preloaded: PreparedSpeech?, onFailure: @escaping (String) -> Void, update: @escaping (String) -> Void) async throws {
         update("한")
     }
 
+    func endInput() { inputEnded = true }
+
     func finish() async throws -> String {
+        guard inputEnded else { throw TalkError("Finalization began while input was open") }
         finishCount += 1
         while !finalized { try await Task.sleep(for: .milliseconds(20)) }
         return Self.transcript
@@ -75,9 +79,10 @@ struct SessionFixtureConfiguration {
             trigger(true)
             try await wait("recording") { model.recording && model.text == "한" }
             if let beforeRelease { try await mutate(beforeRelease) }
-            guard model.recording, speech.finishCount == 0 else { throw TalkError("Recording did not survive the hold") }
+            guard model.recording, !speech.inputEnded else { throw TalkError("Recording did not survive the hold") }
             if change == "missed-release" { model.keys.onMissedRelease?() }
             else { trigger(false) }
+            guard speech.inputEnded else { throw TalkError("Input did not end on release") }
             try await wait("finalization") { speech.finishCount == 1 }
             if let duringFinalization { try await mutate(duringFinalization) }
             if change == "cancel" { model.keys.receive(type: .keyDown, code: 53, flags: 0) }
