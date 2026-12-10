@@ -7,9 +7,21 @@ final class UnresponsiveTextView: NSTextView {
     }
 }
 
+final class SessionTextView: NSTextView {
+    private(set) var writes = 0
+    override func setAccessibilitySelectedText(_ accessibilitySelectedText: String?) {
+        writes += 1
+        super.setAccessibilitySelectedText(accessibilitySelectedText)
+    }
+}
+
 final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     var window: NSWindow!
     let mode = CommandLine.arguments[1]
+    private var text: SessionTextView?
+    private var alternate: SessionTextView?
+    private let baseline = "ab😀cd"
+    private var lastCommand = "ready"
     func applicationDidFinishLaunching(_ notification: Notification) {
         let main = NSMenu()
         let editItem = NSMenuItem()
@@ -22,7 +34,7 @@ final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
                           styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "OptionTalk AX Fixture"
         window.center()
-        if mode.hasPrefix("web") {
+        if mode.hasPrefix("web") || mode == "session-web" {
             let web = WKWebView(frame: window.contentView!.bounds)
             web.navigationDelegate = self
             window.contentView = web
@@ -30,8 +42,23 @@ final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
                 mode == "web-area" ? "<textarea id='field'>ab😀cd</textarea>" :
                 mode == "web-rich" ? "<div id='field' contenteditable='true'>ab<b>😀</b>cd</div>" :
                 "<input id='field' value='ab😀cd'>"
-            web.loadHTMLString("<meta charset='utf-8'>" + field, baseURL: nil)
+            let alternate = mode == "session-web" ? "<input id='alternate' value='ab😀cd'>" : ""
+            web.loadHTMLString("<meta charset='utf-8'>" + field + alternate, baseURL: nil)
             show(web)
+        } else if mode == "session-native" {
+            let content = window.contentView!
+            let text = SessionTextView(frame: NSRect(x: 20, y: 100, width: 440, height: 75))
+            let alternate = SessionTextView(frame: NSRect(x: 20, y: 10, width: 440, height: 75))
+            for field in [text, alternate] {
+                field.isRichText = false
+                field.string = baseline
+                field.setSelectedRange(NSRange(location: 2, length: 2))
+                content.addSubview(field)
+            }
+            self.text = text
+            self.alternate = alternate
+            show(text)
+            monitorSession { [weak self] command, respond in self?.updateNative(command, respond: respond) }
         } else {
             let text = mode == "noop" ? UnresponsiveTextView(frame: window.contentView!.bounds) :
                 NSTextView(frame: window.contentView!.bounds)
@@ -62,7 +89,34 @@ final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
             getSelection().addRange(range);
           }
           document.addEventListener('input', () => document.title = 'input received');
+          window.writes = 0;
+          document.addEventListener('input', () => window.writes += 1);
         """)
+        if mode == "session-web" {
+            monitorSession { [weak webView] command, respond in
+                // Commands are restricted to fixed fixture mutations.
+                let mutation: String
+                switch command {
+                case "move": mutation = "field.setSelectionRange(field.value.length, field.value.length);"
+                case "recreate":
+                    mutation = "const replacement = field.cloneNode(); field.replaceWith(replacement); replacement.focus(); replacement.setSelectionRange(2, 4);"
+                case "focus": mutation = "alternate.focus(); alternate.setSelectionRange(2, 4);"
+                case "value": mutation = "field.value += '!'; field.setSelectionRange(2, 4);"
+                default: mutation = ""
+                }
+                webView?.evaluateJavaScript("""
+                    (() => {
+                      const field = document.getElementById('field');
+                      const alternate = document.getElementById('alternate');
+                      \(mutation)
+                      return [document.getElementById('field').value, alternate.value, window.writes].join('\t');
+                    })()
+                """) { result, _ in
+                    if let state = result as? String { respond(state) }
+                }
+            }
+            return
+        }
         guard CommandLine.arguments.count > 2 else { return }
         let reportURL = URL(fileURLWithPath: CommandLine.arguments[2])
         Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak webView] _ in
@@ -74,6 +128,49 @@ final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
                 })()
             """) { result, _ in
                 if let state = result as? String { try? state.write(to: reportURL, atomically: true, encoding: .utf8) }
+            }
+        }
+    }
+
+    private func updateNative(_ command: String, respond: (String) -> Void) {
+        guard let text, let alternate else { return }
+        switch command {
+        case "move": text.setSelectedRange(NSRange(location: text.string.utf16.count, length: 0))
+        case "recreate":
+            let replacement = SessionTextView(frame: text.frame)
+            replacement.isRichText = false
+            replacement.string = baseline
+            window.contentView?.addSubview(replacement)
+            text.removeFromSuperview()
+            self.text = replacement
+            window.makeFirstResponder(replacement)
+            replacement.setSelectedRange(NSRange(location: 2, length: 2))
+        case "focus":
+            window.makeFirstResponder(alternate)
+            alternate.setSelectedRange(NSRange(location: 2, length: 2))
+        case "value":
+            text.string += "!"
+            text.setSelectedRange(NSRange(location: 2, length: 2))
+        default: break
+        }
+        if let text = self.text {
+            respond([text.string, alternate.string, String(text.writes + alternate.writes)].joined(separator: "\t"))
+        }
+    }
+
+    private func monitorSession(update: @escaping (String, @escaping (String) -> Void) -> Void) {
+        let report = URL(fileURLWithPath: CommandLine.arguments[2])
+        let commands = report.appendingPathExtension("command")
+        var pending = false
+        Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
+            guard let self, !pending else { return }
+            let next = (try? String(contentsOf: commands, encoding: .utf8)) ?? self.lastCommand
+            let change = next == self.lastCommand ? "" : next
+            pending = true
+            update(change) { state in
+                self.lastCommand = next
+                try? (next + "\t" + state).write(to: report, atomically: true, encoding: .utf8)
+                pending = false
             }
         }
     }

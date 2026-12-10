@@ -32,8 +32,8 @@ public struct OptionReleaseWatchdog {
     public init() {}
     public mutating func pressed(at time: TimeInterval) { pressedAt = time; missingSamples = 0; confirmedDown = false }
     public mutating func reset() { pressedAt = 0; missingSamples = 0; confirmedDown = false }
-    /// A single stale keyState sample must never cancel a new session. Require both signals absent.
-    public mutating func shouldCancel(held: Bool, keyDown: Bool, rawFlags: UInt64, side: OptionSide, time: TimeInterval) -> Bool {
+    /// A single stale keyState sample must never end a new session. Require both signals absent.
+    public mutating func detectedRelease(held: Bool, keyDown: Bool, rawFlags: UInt64, side: OptionSide, time: TimeInterval) -> Bool {
         guard held, time - pressedAt >= 0.35 else { missingSamples = 0; return false }
         let deviceBits = rawFlags & 0x60
         let flagsDown = deviceBits == 0 ? rawFlags & 0x80000 != 0 : rawFlags & side.deviceMask != 0
@@ -46,7 +46,7 @@ public struct OptionReleaseWatchdog {
 }
 
 public struct SessionMachine {
-    public enum PreparationOutcome: Equatable { case ready, stale, keyReleased, targetChanged }
+    public enum PreparationOutcome: Equatable { case ready, stale, keyReleased }
     public enum Phase: Equatable { case idle, preparing(UUID), recording(UUID), processing(UUID) }
     public private(set) var phase: Phase = .idle
     public init() {}
@@ -60,10 +60,9 @@ public struct SessionMachine {
     public mutating func ready(_ id: UUID) -> Bool {
         guard phase == .preparing(id) else { return false }; phase = .recording(id); return true
     }
-    public mutating func completePreparation(_ id: UUID, keyHeld: Bool, targetValid: Bool) -> PreparationOutcome {
+    public mutating func completePreparation(_ id: UUID, keyHeld: Bool) -> PreparationOutcome {
         guard phase == .preparing(id) else { return .stale }
         guard keyHeld else { return .keyReleased }
-        guard targetValid else { return .targetChanged }
         phase = .recording(id); return .ready
     }
     public mutating func release() -> UUID? {
@@ -100,6 +99,7 @@ public enum InsertionPolicy {
     public static func permits(original: TargetFingerprint, current: TargetFingerprint, invalidated: Bool, text: String) -> Bool {
         !invalidated && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
         !original.secure && !current.secure && original.editable && current.editable && original == current &&
+        original.value.utf16.elementsEqual(current.value.utf16) &&
         original.location >= 0 && original.length >= 0 && original.location <= original.value.utf16.count &&
         original.length <= original.value.utf16.count - original.location
     }

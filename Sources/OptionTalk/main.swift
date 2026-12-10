@@ -94,6 +94,11 @@ struct OverlayView: View {
             Task { exit(await InsertionFixtureCheck.run(pid: pid, mode: arguments[3]) ? 0 : 1) }
             return
         }
+        if arguments.count == 6, arguments[1] == "--session-fixture", let pid = pid_t(arguments[2]) {
+            let report = URL(fileURLWithPath: arguments[3])
+            Task { exit(await SessionFixtureCheck.run(pid: pid, report: report, scenario: arguments[4], web: arguments[5] == "web") ? 0 : 1) }
+            return
+        }
         if let index = arguments.firstIndex(of: "--speech-fixture"), arguments.count > index + 1 {
             let url = URL(fileURLWithPath: arguments[index + 1])
             Task { await model.runAudioFixture(url); NSApp.terminate(nil) }

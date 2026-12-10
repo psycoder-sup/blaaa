@@ -14,6 +14,11 @@ report="$PWD/build/insertion-fixture-dom-$$.txt"
 "$fixture/Contents/MacOS/OptionTalkAXFixture" "$mode" "$report" &
 fixture_pid=$!
 sleep 1
+if [[ "$mode" == session-native || "$mode" == session-web ]]; then
+    tester="${OPTIONTALK_FIXTURE_BINARY:-build/OptionTalk.app/Contents/MacOS/OptionTalk}"
+    "$tester" --session-fixture "$fixture_pid" "$report" "$route" "${mode#session-}"
+    exit
+fi
 result=0
 build/OptionTalk.app/Contents/MacOS/OptionTalk --insertion-fixture "$fixture_pid" "$route" || result=$?
 if [[ "$mode" == web-* ]]; then

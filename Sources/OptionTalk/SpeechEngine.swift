@@ -125,7 +125,13 @@ final class AudioBridge: @unchecked Sendable {
     }
 }
 
-@MainActor final class SpeechSession {
+@MainActor protocol DictationSpeech {
+    func start(locale: String, preloaded: PreparedSpeech?, onFailure: @escaping (String) -> Void, update: @escaping (String) -> Void) async throws
+    func finish() async throws -> String
+    func cancel()
+}
+
+@MainActor final class SpeechSession: DictationSpeech {
     private lazy var engine = AVAudioEngine()
     private var analyzer: SpeechAnalyzer?
     private var bridge: AudioBridge?

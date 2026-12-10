@@ -8,7 +8,7 @@ import AppKit
                 throw TalkError("Fixture process identity mismatch")
             }
             let target: InsertionTarget
-            do { target = try InsertionTarget() }
+            do { target = try InsertionTarget(expectedPID: pid) }
             catch {
                 if mode == "secure", NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
                    let focused = AX.focused(), AX.isSecure(focused) {
