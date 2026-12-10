@@ -31,7 +31,8 @@ final class OverlayPanel: NSPanel {
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         isOpaque = false
         backgroundColor = .clear
-        hasShadow = true
+        // The chip's glass supplies its own edge. A window shadow adds a dark rim.
+        hasShadow = model.expanded
         isMovableByWindowBackground = false
         becomesKeyOnlyIfNeeded = true
         // Let the window own its frame so content updates cannot move the saved anchor.
@@ -41,6 +42,9 @@ final class OverlayPanel: NSPanel {
 
     func fitOnScreen() {
         guard dragOrigin == nil, let primary = NSScreen.screens.first else { return }
+        if hasShadow != model.expanded {
+            hasShadow = model.expanded
+        }
         let display = anchor?.display ?? defaultDisplay
         let preferredScreen = NSScreen.screens.first { $0.panelDisplayID == display }
         let screen = preferredScreen ?? primary
