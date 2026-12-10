@@ -1,8 +1,9 @@
 #!/bin/zsh
 set -euo pipefail
 cd "${0:A:h:h}"
-if [[ -d build/pending/OptionTalk.app ]]; then
+app="$(./scripts/build.sh --app-path)"
+if [[ -d "build/pending/${app:t}" ]]; then
     ./scripts/build.sh --install-staged
 fi
-[[ -d build/OptionTalk.app ]] || ./scripts/build.sh
-open "$PWD/build/OptionTalk.app" --args "$@"
+[[ -d "$app" ]] || ./scripts/build.sh
+open "$app" --args "$@"

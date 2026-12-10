@@ -24,7 +24,7 @@ final class OverlayPanel: NSPanel {
             anchor = try? JSONDecoder().decode(PanelAnchor.self, from: data)
         }
         super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        title = "OptionTalk"
+        title = "Blaaa"
         level = .floating
         hidesOnDeactivate = false
         isFloatingPanel = true
