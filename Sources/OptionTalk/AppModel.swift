@@ -22,6 +22,7 @@ import OptionTalkCore
     @Published var text = ""
     @Published var busy = false
     @Published var recording = false
+    @Published private(set) var inputLevel = 0
     @Published var error = false
     @Published var expanded = false
     @Published var locale = UserDefaults.standard.string(forKey: "locale") ?? "ko-KR" {
@@ -101,6 +102,7 @@ import OptionTalkCore
             Task { @MainActor in
                 guard let self else { return }
                 self.refreshPermissions(); self.keys.reconcile()
+                self.refreshInputLevel()
                 switch self.machine.phase {
                 case .preparing, .recording:
                     if !self.microphone || (!self.buttonSession && !self.inputMonitoring) { self.cancel("권한 변경으로 취소했습니다.") }
@@ -118,6 +120,11 @@ import OptionTalkCore
             Task { @MainActor in self?.cancel("잠자기로 취소했습니다.") }
         }
         Task { await checkModel(download: false) }
+    }
+
+    func refreshInputLevel() {
+        let level = recording && !expanded ? speech?.inputLevel ?? 0 : 0
+        if inputLevel != level { inputLevel = level }
     }
     private func configureKeyActions() {
         keys.onHold = { [weak self] down in
@@ -292,7 +299,7 @@ import OptionTalkCore
         } else {
             captureFailure = "키를 놓은 시점의 입력 대상을 확인하지 못했습니다."
         }
-        recording = false; status = "최종 문장 정리 중…"; timeout?.cancel()
+        recording = false; inputLevel = 0; status = "최종 문장 정리 중…"; timeout?.cancel()
         timeout = Task { try? await Task.sleep(nanoseconds: 15_000_000_000); if !Task.isCancelled, self.machine.id == id { self.cancel("처리 시간이 초과되어 취소했습니다.") } }
         work = Task {
             do {
@@ -328,7 +335,7 @@ import OptionTalkCore
     private func cancelResources() {
         work?.cancel(); work = nil; timeout?.cancel(); timeout = nil
         speech?.cancel(); speech = nil; target?.stopObserving(); target = nil
-        busy = false; recording = false
+        busy = false; recording = false; inputLevel = 0
         buttonSession = false
     }
     func runAudioFixture(_ url: URL) async {

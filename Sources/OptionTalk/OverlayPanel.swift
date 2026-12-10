@@ -5,7 +5,7 @@ import SwiftUI
 
 final class OverlayPanel: NSPanel {
     private static let positionKey = "overlayPanelBottomAnchor"
-    private static let chipSize = CGSize(width: 154, height: 42)
+    private static let chipSize = CGSize(width: 76, height: 32)
     private static let chipEffectPadding: CGFloat = 2
     private static let expandedSize = CGSize(width: 306, height: 500)
     private let model: AppModel
@@ -14,6 +14,7 @@ final class OverlayPanel: NSPanel {
     private var anchor: PanelAnchor?
     private var defaultDisplay = NSScreen.main?.panelDisplayID
     private var dragOrigin: (mouse: NSPoint, window: NSPoint)?
+    fileprivate static let dragThreshold: CGFloat = 3
 
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
@@ -77,7 +78,7 @@ final class OverlayPanel: NSPanel {
     func drag(from mouseDown: NSPoint, to mouse: NSPoint) {
         let delta = CGPoint(x: mouse.x - mouseDown.x, y: mouse.y - mouseDown.y)
         if dragOrigin == nil {
-            guard hypot(delta.x, delta.y) >= 3 else { return }
+            guard hypot(delta.x, delta.y) >= Self.dragThreshold else { return }
             dragOrigin = (mouseDown, frame.origin)
         }
         guard let dragOrigin else { return }
@@ -87,8 +88,8 @@ final class OverlayPanel: NSPanel {
         ))
     }
 
-    func finishDrag(at mouse: NSPoint) {
-        guard dragOrigin != nil else { return }
+    func finishDrag(at mouse: NSPoint) -> Bool {
+        guard dragOrigin != nil else { return false }
         dragOrigin = nil
         if let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? screen ?? NSScreen.screens.first {
             let visible = screen.visibleFrame
@@ -102,6 +103,7 @@ final class OverlayPanel: NSPanel {
             }
         }
         fitOnScreen()
+        return true
     }
 }
 
@@ -118,12 +120,45 @@ private extension NSScreen {
 }
 
 struct PanelDragRegion: NSViewRepresentable {
-    func makeNSView(context: Context) -> Surface { Surface() }
-    func updateNSView(_ view: Surface, context: Context) {}
+    var value: String?
+    var onClick: (() -> Void)?
+
+    func makeNSView(context: Context) -> Surface {
+        let view = Surface()
+        if onClick != nil { view.setAccessibilityIdentifier("OptionTalkExpand") }
+        return view
+    }
+
+    func updateNSView(_ view: Surface, context: Context) {
+        view.onClick = onClick
+        view.stateLabel = value
+    }
 
     final class Surface: NSView {
         private var mouseDown: NSPoint?
         private var panel: OverlayPanel? { window as? OverlayPanel }
+        var onClick: (() -> Void)?
+        var stateLabel: String? {
+            didSet {
+                if stateLabel != oldValue, window != nil {
+                    NSAccessibility.post(element: self, notification: .valueChanged)
+                }
+            }
+        }
+
+        override var acceptsFirstResponder: Bool { false }
+        override func isAccessibilityElement() -> Bool { onClick != nil }
+        override func accessibilityRole() -> NSAccessibility.Role? { onClick == nil ? nil : .button }
+        override func accessibilityLabel() -> String? { onClick == nil ? nil : "Blaaa 펼치기" }
+        override func accessibilityValue() -> Any? { stateLabel }
+        override func accessibilityHelp() -> String? {
+            onClick == nil ? nil : "전체 상태, 녹음 버튼 및 설정을 엽니다. 끌어서 이동할 수 있습니다."
+        }
+        override func accessibilityPerformPress() -> Bool {
+            guard let onClick else { return false }
+            onClick()
+            return true
+        }
 
         override var mouseDownCanMoveWindow: Bool { false }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -137,8 +172,13 @@ struct PanelDragRegion: NSViewRepresentable {
             panel?.drag(from: mouseDown, to: mouse)
         }
         override func mouseUp(with event: NSEvent) {
-            mouseDown = nil
-            if let mouse = screenPoint(for: event) { panel?.finishDrag(at: mouse) }
+            defer { mouseDown = nil }
+            guard let mouseDown, let mouse = screenPoint(for: event), let panel else { return }
+            if panel.finishDrag(at: mouse) { return }
+            if hypot(mouse.x - mouseDown.x, mouse.y - mouseDown.y) < OverlayPanel.dragThreshold,
+               bounds.contains(convert(event.locationInWindow, from: nil)) {
+                onClick?()
+            }
         }
 
         private func screenPoint(for event: NSEvent) -> NSPoint? {

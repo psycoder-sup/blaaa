@@ -7,18 +7,19 @@ struct OverlayView: View {
     let size: CGSize
     let resetPosition: () -> Void
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showPermissionDiagnostic = false
 
-    private var chipState: (label: String, symbol: String) {
-        if model.recording { return ("듣는 중", "waveform") }
-        if model.busy { return (model.text.isEmpty ? "처리 중" : "정리 중", "waveform") }
-        if !model.text.isEmpty { return ("텍스트 보기", "text.bubble") }
+    private var chipState: String {
+        if model.recording { return "듣는 중" }
+        if model.busy { return model.text.isEmpty ? "처리 중" : "정리 중" }
+        if !model.text.isEmpty { return "텍스트 보기" }
         if model.error || !model.permissions.missing(accessibilityLabel: model.accessibilityLabel).isEmpty {
-            return ("확인 필요", "exclamationmark.circle.fill")
+            return "확인 필요"
         }
-        if model.preparingModel { return ("준비 중", "mic") }
-        if !model.modelReady { return ("모델 준비", "mic") }
-        return ("Blaaa", "mic.fill")
+        if model.preparingModel { return "준비 중" }
+        if !model.modelReady { return "모델 준비" }
+        return "대기 중"
     }
 
     var body: some View {
@@ -26,7 +27,7 @@ struct OverlayView: View {
     }
 
     @ViewBuilder
-    private var chip: some View {
+    private var chipSurface: some View {
         if reduceTransparency {
             chipContent
                 .background(Color(nsColor: .windowBackgroundColor), in: Capsule())
@@ -39,37 +40,30 @@ struct OverlayView: View {
         }
     }
 
-    private var chipContent: some View {
-        let state = chipState
-        return HStack(spacing: 0) {
-            grip
-            Button {
-                model.expanded = true
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: state.symbol)
-                    Text(state.label)
-                        .font(.system(size: 12, weight: .semibold))
-                        .lineLimit(1)
-                    Spacer(minLength: 2)
-                    Image(systemName: "chevron.up")
-                        .font(.system(size: 10, weight: .semibold))
+    private var chip: some View {
+        chipSurface
+            .overlay {
+                PanelDragRegion(value: chipState) {
+                    model.expanded = true
                 }
-                .foregroundStyle(.primary)
-                .padding(.leading, 6)
-                .padding(.trailing, 12)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Blaaa 펼치기")
-            .accessibilityValue(state.label)
-            .accessibilityHint("전체 상태, 녹음 버튼 및 설정을 엽니다.")
-            .accessibilityIdentifier("OptionTalkExpand")
-            .help("Blaaa 펼치기")
+    }
+
+    private var chipContent: some View {
+        let level = model.recording && !reduceMotion ? CGFloat(model.inputLevel) / 12 : 0
+        return HStack(spacing: 0) {
+            ForEach(0..<5) { index in
+                let gain = 5.5 - CGFloat(abs(index - 2)) * 1.75
+                let diameter = 4.5 + level * gain
+                Circle()
+                    .frame(width: diameter, height: diameter)
+                    .frame(width: 11, height: 12)
+            }
         }
-        .padding(.leading, 5)
+        .foregroundStyle(.primary)
         .frame(width: size.width, height: size.height)
+        .animation(reduceMotion || !model.recording ? nil : .easeOut(duration: 0.12), value: level)
+        .accessibilityHidden(true)
     }
 
     private var expandedPanel: some View {
