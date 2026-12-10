@@ -1,0 +1,263 @@
+import AVFoundation
+import Speech
+import OptionTalkCore
+
+struct TalkError: LocalizedError {
+    let message: String
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
+}
+
+enum LocalModule {
+    case speech(SpeechTranscriber), dictation(DictationTranscriber)
+    var module: any SpeechModule {
+        switch self { case .speech(let t): return t; case .dictation(let t): return t }
+    }
+    var name: String {
+        switch self { case .speech: return "SpeechTranscriber · 온디바이스"; case .dictation: return "DictationTranscriber · 온디바이스" }
+    }
+    static func select(_ identifier: String) async throws -> LocalModule {
+        let requested = Locale(identifier: identifier)
+        if SpeechTranscriber.isAvailable, let locale = await SpeechTranscriber.supportedLocale(equivalentTo: requested) {
+            return .speech(SpeechTranscriber(locale: locale, preset: .progressiveTranscription))
+        }
+        if let locale = await DictationTranscriber.supportedLocale(equivalentTo: requested) {
+            return .dictation(DictationTranscriber(locale: locale, preset: .progressiveShortDictation))
+        }
+        throw TalkError("이 기기의 \(identifier) 온디바이스 음성 인식을 지원하지 않습니다. 원격 인식은 사용하지 않습니다.")
+    }
+}
+
+/// Converter and continuation are used only on the audio queue. No microphone buffer escapes its tap lifetime.
+final class AudioBridge: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "OptionTalk.audio")
+    private let converter: AnalyzerInputConverter
+    private let continuation: AsyncThrowingStream<AnalyzerInput, Error>.Continuation
+    private var stopped = false
+    private var sawBuffer = false
+    private var acceptedInput = false
+    private let firstInput = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    init(format: AVAudioFormat, continuation: AsyncThrowingStream<AnalyzerInput, Error>.Continuation) {
+        converter = AnalyzerInputConverter(analyzerFormat: format); self.continuation = continuation
+    }
+    func feed(_ buffer: AVAudioPCMBuffer) {
+        // Synchronous serial access keeps AVAudioEngine's reusable buffer valid during conversion.
+        queue.sync {
+            guard !stopped, buffer.frameLength > 0 else { return }
+            if !sawBuffer {
+                sawBuffer = true
+                let frames = buffer.frameLength
+                Task { @MainActor in PipelineDiagnostics.shared.record("AUDIO_FIRST_BUFFER", fields: ["frames": String(frames)]) }
+            }
+            do {
+                let inputs = try converter.convert(buffer, at: nil)
+                for input in inputs { continuation.yield(input) }
+                if !inputs.isEmpty && !acceptedInput {
+                    acceptedInput = true
+                    firstInput.continuation.yield(())
+                    firstInput.continuation.finish()
+                }
+            } catch {
+                stopped = true
+                firstInput.continuation.finish()
+                continuation.finish(throwing: error)
+            }
+        }
+    }
+    var hasInput: Bool { queue.sync { acceptedInput } }
+
+    func waitForFirstInput(timeout: Duration) async throws {
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { [firstInput] in
+                var iterator = firstInput.stream.makeAsyncIterator()
+                let received: Void? = await iterator.next()
+                try Task.checkCancellation()
+                guard received != nil else { throw TalkError("오디오 입력이 들어오기 전에 연결이 종료됐습니다.") }
+            }
+            group.addTask {
+                try await Task.sleep(for: timeout)
+                throw TalkError("마이크가 켜졌지만 오디오가 들어오지 않았습니다. 입력 장치를 확인해 주세요.")
+            }
+            defer { group.cancelAll() }
+            try await group.next()
+        }
+    }
+
+    func end() {
+        queue.sync {
+            guard !stopped else { return }; stopped = true
+            firstInput.continuation.finish()
+            do { for input in try converter.flush() { continuation.yield(input) }; continuation.finish() }
+            catch { continuation.finish(throwing: error) }
+        }
+    }
+}
+
+/// One analyzer and its original module. The preloaded instance can be claimed only once.
+@MainActor final class PreparedSpeech {
+    let name: String
+    private var configuration: (LocalModule, SpeechAnalyzer, AVAudioFormat)?
+
+    private init(module: LocalModule, analyzer: SpeechAnalyzer, format: AVAudioFormat) {
+        name = module.name
+        configuration = (module, analyzer, format)
+    }
+
+    static func make(module: LocalModule, preload: Bool) async throws -> PreparedSpeech {
+        guard await AssetInventory.status(forModules: [module.module]) == .installed else {
+            throw TalkError("언어 모델이 설치되지 않았습니다. ‘모델 준비’를 먼저 눌러 주세요.")
+        }
+        try Task.checkCancellation()
+        guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module.module]) else {
+            throw TalkError("지원하는 오디오 형식을 찾지 못했습니다.")
+        }
+        let options = SpeechAnalyzer.Options(priority: .userInitiated, modelRetention: .processLifetime)
+        let analyzer = SpeechAnalyzer(modules: [module.module], options: options)
+        if preload { try await analyzer.prepareToAnalyze(in: format) }
+        try Task.checkCancellation()
+        return PreparedSpeech(module: module, analyzer: analyzer, format: format)
+    }
+
+    func take() throws -> (LocalModule, SpeechAnalyzer, AVAudioFormat) {
+        guard let configuration else { throw TalkError("이미 사용한 음성 분석기입니다.") }
+        self.configuration = nil
+        return configuration
+    }
+}
+
+@MainActor final class SpeechSession {
+    private lazy var engine = AVAudioEngine()
+    private var analyzer: SpeechAnalyzer?
+    private var bridge: AudioBridge?
+    private var results: Task<Void, Error>?
+    private var tapped = false
+    private var cancelled = false
+    private(set) var transcript = Transcript()
+
+    private func prepare(locale: String, preloaded: PreparedSpeech? = nil, onFailure: @escaping (String) -> Void, update: @escaping (String) -> Void) async throws {
+        PipelineDiagnostics.shared.record("SPEECH_PREPARE", fields: ["preloaded": String(preloaded != nil)])
+        let prepared: PreparedSpeech
+        if let preloaded { prepared = preloaded }
+        else { prepared = try await PreparedSpeech.make(module: LocalModule.select(locale), preload: false) }
+        try Task.checkCancellation(); guard !cancelled else { throw CancellationError() }
+        let (module, analyzer, format) = try prepared.take()
+        self.analyzer = analyzer
+        results = Task { [weak self] in
+            do {
+            switch module {
+            case .speech(let t):
+                for try await result in t.results {
+                    guard let self, !self.cancelled else { return }
+                    self.transcript.accept(String(result.text.characters), isFinal: result.isFinal)
+                    if result.isFinal { PipelineDiagnostics.shared.record("FINAL_RESULT", fields: ["characters": String(result.text.characters.count)]) }
+                    update(self.transcript.display)
+                }
+            case .dictation(let t):
+                for try await result in t.results {
+                    guard let self, !self.cancelled else { return }
+                    self.transcript.accept(String(result.text.characters), isFinal: result.isFinal)
+                    if result.isFinal { PipelineDiagnostics.shared.record("FINAL_RESULT", fields: ["characters": String(result.text.characters.count)]) }
+                    update(self.transcript.display)
+                }
+            }
+            } catch {
+                if let self, !self.cancelled { onFailure("음성 인식 오류: \(error.localizedDescription)") }
+                throw error
+            }
+        }
+        let (stream, continuation) = AsyncThrowingStream<AnalyzerInput, Error>.makeStream()
+        let bridge = AudioBridge(format: format, continuation: continuation); self.bridge = bridge
+        try await analyzer.start(inputSequence: stream)
+        try Task.checkCancellation(); guard !cancelled else { throw CancellationError() }
+        PipelineDiagnostics.shared.record("ANALYZER_STARTED")
+    }
+    func start(locale: String, preloaded: PreparedSpeech?, onFailure: @escaping (String) -> Void, update: @escaping (String) -> Void) async throws {
+        try await prepare(locale: locale, preloaded: preloaded, onFailure: onFailure, update: update)
+        guard let bridge else { throw TalkError("오디오 입력 연결을 만들지 못했습니다.") }
+        let input = engine.inputNode
+        let inputFormat = input.outputFormat(forBus: 0)
+        guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else { throw TalkError("사용 가능한 마이크가 없습니다.") }
+        try input.__installTap(onBus: 0, bufferSize: 1024, format: inputFormat, error: (), block: { buffer, _ in bridge.feed(buffer) })
+        tapped = true
+        engine.prepare(); try engine.start()
+        PipelineDiagnostics.shared.record("MIC_ENGINE_STARTED", fields: ["sampleRate": String(inputFormat.sampleRate), "channels": String(inputFormat.channelCount)])
+        do { try await bridge.waitForFirstInput(timeout: .seconds(3)) }
+        catch {
+            if !Task.isCancelled { PipelineDiagnostics.shared.record("MIC_INPUT_NOT_READY") }
+            throw error
+        }
+        try Task.checkCancellation()
+        PipelineDiagnostics.shared.record("AUDIO_INPUT_READY")
+    }
+    func runFixture(locale: String, preloaded: PreparedSpeech?, url: URL, firstInputDelay: Duration) async throws -> String {
+        try await prepare(locale: locale, preloaded: preloaded, onFailure: { _ in }, update: { _ in })
+        guard let bridge else { throw TalkError("오디오 입력 연결을 만들지 못했습니다.") }
+        async let ready: Void = bridge.waitForFirstInput(timeout: .seconds(3))
+        try await Task.sleep(for: firstInputDelay)
+        guard firstInputDelay == .zero || !bridge.hasInput else { throw TalkError("파일을 읽기 전에 입력이 준비됐습니다.") }
+        let file = try AVAudioFile(forReading: url)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 4096) else { throw TalkError("파일 버퍼를 만들지 못했습니다.") }
+        while file.framePosition < file.length {
+            try Task.checkCancellation(); try file.read(into: buffer)
+            bridge.feed(buffer); await Task.yield()
+        }
+        try await ready
+        PipelineDiagnostics.shared.record("FIXTURE_INPUT_FINISHED", fields: ["frames": String(file.length)])
+        return try await finish()
+    }
+
+    func checkEmptyInput(locale: String, quickRelease: Bool) async throws {
+        try await prepare(locale: locale, onFailure: { _ in }, update: { _ in })
+        guard let bridge else { throw TalkError("오디오 입력 연결을 만들지 못했습니다.") }
+        if !quickRelease {
+            do {
+                try await bridge.waitForFirstInput(timeout: .milliseconds(100))
+                throw TalkError("빈 입력이 준비 상태로 처리됐습니다.")
+            } catch let error as TalkError where error.message.hasPrefix("마이크가 켜졌지만") {
+                PipelineDiagnostics.shared.record("FIXTURE_NO_BUFFER_TIMEOUT_PASS")
+            }
+            return
+        }
+        let waiting = Task { try await bridge.waitForFirstInput(timeout: .seconds(3)) }
+        var machine = SessionMachine()
+        guard machine.begin() != nil else { throw TalkError("검사 세션을 시작하지 못했습니다.") }
+        try await Task.sleep(for: .milliseconds(20))
+        guard machine.release() == nil, machine.phase == .idle else {
+            throw TalkError("첫 입력 전 해제가 준비를 취소하지 못했습니다.")
+        }
+        let releaseTime = ContinuousClock.now
+        waiting.cancel()
+        do {
+            try await waiting.value
+            throw TalkError("해제된 빈 입력이 준비 상태로 처리됐습니다.")
+        } catch is CancellationError {
+            guard releaseTime.duration(to: .now) < .seconds(1) else { throw TalkError("첫 입력 전 해제 처리가 지연됐습니다.") }
+            PipelineDiagnostics.shared.record("FIXTURE_EARLY_RELEASE_PASS")
+        }
+        do {
+            _ = try await finish()
+            throw TalkError("빈 입력 최종 처리가 시작됐습니다.")
+        } catch let error as TalkError where error.message.hasPrefix("녹음된 오디오가 없습니다") {
+            PipelineDiagnostics.shared.record("FIXTURE_EMPTY_FINALIZE_BLOCKED")
+        }
+    }
+    private func stopAudio() {
+        if tapped { engine.stop(); engine.inputNode.removeTap(onBus: 0); tapped = false }
+        bridge?.end(); bridge = nil
+    }
+    func finish() async throws -> String {
+        guard bridge?.hasInput == true else { throw TalkError("녹음된 오디오가 없습니다. 마이크 입력을 확인해 주세요.") }
+        PipelineDiagnostics.shared.record("FINALIZE_BEGIN")
+        stopAudio()
+        guard let analyzer else { throw TalkError("음성 세션이 시작되지 않았습니다.") }
+        try await analyzer.finalizeAndFinishThroughEndOfInput()
+        try await results?.value
+        PipelineDiagnostics.shared.record("FINALIZE_DONE", fields: ["characters": String(transcript.finalized.count)])
+        try Task.checkCancellation(); guard !cancelled else { throw CancellationError() }
+        return transcript.finalized.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    func cancel() {
+        cancelled = true; stopAudio(); results?.cancel()
+        if let analyzer { Task { await analyzer.cancelAndFinishNow() } }
+    }
+}

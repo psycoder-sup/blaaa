@@ -1,0 +1,27 @@
+build/
+.build/
+.swiftpm/
+.DS_Store
+
+# Local diagnostic evidence
+/docs/*.png
+/docs/AUDIO-STARTUP.md
+/docs/INSERTION-COMPATIBILITY.md
+/docs/OPTION-SHORTCUT-FIX.md
+/docs/PERMISSION-INVESTIGATION.md
+/docs/PIPELINE-DIAGNOSIS.md
+/docs/SPEECH-PRELOAD.md
+/docs/VALIDATION.md
+*.log
+
+# Signing material and local configuration
+.signing-identity
+*.p12
+*.pfx
+*.key
+*.pem
+*.keychain
+*.keychain-db
+.env
+.env.*
+xcuserdata/

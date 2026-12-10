@@ -1,0 +1,80 @@
+"""Exercise bundle replacement safety using fake tools, never a real app or keychain."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+IDENTITY = "A" * 40
+
+
+class BuildScriptSafetyTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(dir=ROOT / "build")
+        self.root = Path(self.temp.name)
+        for folder in ("scripts", "Resources", "build/swift/release", "tools", "build/OptionTalk.app/Contents/MacOS"):
+            (self.root / folder).mkdir(parents=True)
+        shutil.copyfile(ROOT / "scripts/build.sh", self.root / "scripts/build.sh")
+        (self.root / "Resources/Info.plist").write_text("test plist")
+        (self.root / "build/swift/release/OptionTalk").write_text("new executable")
+        self.old = self.root / "build/OptionTalk.app/Contents/MacOS/OptionTalk"
+        self.old.write_text("existing granted app")
+        self.tool("swift", "exit 0")
+        self.tool("security", f'[ "$NO_IDENTITY" = 1 ] || echo \'  1) {IDENTITY} "Test identity"\'')
+        self.tool("pgrep", 'exit "${PROCESS_STATUS:-1}"')
+        self.tool("codesign", '[ "$FAIL_SIGN" = 1 ] && [ "$1" = --force ] && exit 1\n[ "$1" = -d ] && echo "designated => test identity" >&2\nexit 0')
+        self.env = dict(os.environ, PATH=str(self.root / "tools") + ":/usr/bin:/bin:/usr/sbin:/sbin", OPTIONTALK_SIGN_IDENTITY=IDENTITY)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def tool(self, name, source):
+        tool = self.root / "tools" / name
+        tool.write_text("#!/bin/sh\n" + source + "\n")
+        tool.chmod(0o755)
+
+    def run_build(self, *args, **changes):
+        return subprocess.run(["/bin/zsh", str(self.root / "scripts/build.sh"), *args], env=dict(self.env, **changes), capture_output=True, text=True)
+
+    def test_staged_build_waits_until_running_app_quits(self):
+        staged = self.run_build("--stage", PROCESS_STATUS="0")
+        self.assertEqual(staged.returncode, 0, staged.stderr)
+        self.assertEqual(self.old.read_text(), "existing granted app")
+        self.assert_preserved(self.run_build("--install-staged", PROCESS_STATUS="0"))
+        installed = self.run_build("--install-staged")
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        self.assertEqual(self.old.read_text(), "new executable")
+
+    def assert_preserved(self, result):
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.old.read_text(), "existing granted app")
+
+    def test_missing_pinned_identity_does_not_touch_app(self):
+        self.assert_preserved(self.run_build(NO_IDENTITY="1"))
+
+    def test_running_app_is_not_replaced(self):
+        self.assert_preserved(self.run_build(PROCESS_STATUS="0"))
+
+    def test_process_inspection_error_does_not_mean_not_running(self):
+        self.assert_preserved(self.run_build(PROCESS_STATUS="2"))
+
+    def test_signing_failure_preserves_existing_bundle(self):
+        self.assert_preserved(self.run_build(FAIL_SIGN="1"))
+
+    def test_verified_bundle_replaces_old_and_unchanged_build_preserves_it(self):
+        first = self.run_build()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(self.old.read_text(), "new executable")
+        backup = self.root / "build/OptionTalk-previous.app/Contents/MacOS/OptionTalk"
+        self.assertEqual(backup.read_text(), "existing granted app")
+        before = self.old.stat().st_mtime_ns
+        second = self.run_build(PROCESS_STATUS="0")
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertIn("Unchanged signed app preserved", second.stdout)
+        self.assertEqual(before, self.old.stat().st_mtime_ns)
+
+
+if __name__ == "__main__":
+    unittest.main()
