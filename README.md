@@ -61,7 +61,11 @@ open build/speech-comparison/OptionTalkSpeechDebug.app
 build/speech-comparison/OptionTalkSpeechDebug.app/Contents/MacOS/OptionTalkDebug --speech-comparison
 ```
 
-빌드에는 macOS의 Yuna 음성이 필요합니다. 재현용 문장은 [KoreanComparison.txt](Tests/SpeechComparison/KoreanComparison.txt)에 있습니다. 모델이 설치되지 않았으면 앱의 **선택 모델 설치** 버튼 또는 CLI의 `--speech-comparison --install-models`로 Apple에서 내려받을 수 있습니다. 기기나 언어가 미지원이면 해당 모델에 오류를 표시합니다. DictationTranscriber의 기본 힌트는 파일의 이름과 고유명사이며, 쉼표로 구분한 짧은 단어나 구절로 바꿀 수 있습니다. [Apple AnalysisContext 문서](https://developer.apple.com/documentation/speech/analysiscontext/contextualstrings)
+앱에서 **번들 샘플 선택**을 눌러 `KoreanComparison.aiff`를 선택하세요. **선택 모델 실행**은 선택한 모드의 전사를 보여 주고, **세 가지 비교**는 같은 파일에 대한 세 모드의 전사, 기준 단어 점수, 시간을 차례로 보여 줍니다. DictationTranscriber의 기본 힌트는 파일의 이름과 고유명사이며, 쉼표로 구분한 짧은 단어나 구절로 바꿀 수 있습니다. [Apple AnalysisContext 문서](https://developer.apple.com/documentation/speech/analysiscontext/contextualstrings)
+
+빌드에는 macOS의 Yuna 음성이 필요합니다. 재현용 문장은 [KoreanComparison.txt](Tests/SpeechComparison/KoreanComparison.txt)에 있습니다. 모델이 설치되지 않았으면 앱의 **선택 모델 설치** 버튼 또는 CLI의 `--speech-comparison --install-models`로 Apple에서 내려받을 수 있습니다. 기기나 언어가 미지원이면 해당 모델에 오류를 표시합니다.
+
+번들과 샘플은 현재 작업 트리의 무시된 `build/` 폴더에 생성됩니다. 작업 트리를 삭제하거나 빌드 출력을 정리하면 소스에서 다시 빌드하세요. 선택한 파일과 힌트, 화면 전사는 앱을 닫을 때 사라집니다.
 
 각 실행은 새 모듈과 분석기를 준비한 후 같은 파일의 PCM 버퍼를 가능한 속도로 전달합니다. 첫 결과 시간은 첫 버퍼 전달 직전부터 비어 있지 않은 첫 전사(부분 또는 최종)를 받을 때까지, 최종 시간은 같은 시작점부터 최종 전사가 처리될 때까지입니다. 파일 재생 시간이나 모델 설치·사전 로딩 시간은 비교 지표에 포함되지 않습니다. 항목별 점수는 공백과 구두점 제거 후 전사에 나타난 기준 문자열 수입니다. 합성 음성 한 개의 결과이며 실행 순서와 시스템 모델 캐시가 시간에 영향을 줄 수 있습니다.
 

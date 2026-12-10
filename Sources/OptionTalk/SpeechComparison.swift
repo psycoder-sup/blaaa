@@ -8,6 +8,7 @@ enum SpeechComparison {
     static let names = ["윤새별", "한가람", "누리봇", "별무리"]
     static let ordinaryWords = ["도서관", "우산", "사과", "편지"]
     static let defaultHints = names.joined(separator: ", ")
+    static var fixtureURL: URL? { Bundle.main.url(forResource: "KoreanComparison", withExtension: "aiff") }
 
     enum Variant: String, CaseIterable, Identifiable {
         case speech = "SpeechTranscriber"
@@ -71,13 +72,10 @@ enum SpeechComparison {
         }
     }
 
-    @MainActor static func run(_ variant: Variant, hints: String) async throws -> String {
+    @MainActor static func run(_ variant: Variant, hints: String, fixture url: URL) async throws -> String {
         let context = try context(for: variant, hints: hints)
         let module = try await variant.makeModule()
         try await ready(module, download: false)
-        guard let url = Bundle.main.url(forResource: "KoreanComparison", withExtension: "aiff") else {
-            throw TalkError("번들에서 한국어 비교 오디오를 찾지 못했습니다.")
-        }
         let prepared = try await PreparedSpeech.make(module: module, preload: true) { analyzer in
             if let context { try await analyzer.setContext(context) }
         }
@@ -113,6 +111,7 @@ enum SpeechComparison {
 }
 
 private struct SpeechComparisonView: View {
+    @State private var fixture: URL?
     @State private var variant = SpeechComparison.Variant.speech
     @State private var hints = SpeechComparison.defaultHints
     @State private var running = false
@@ -120,15 +119,24 @@ private struct SpeechComparisonView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Button("번들 샘플 선택") {
+                    fixture = SpeechComparison.fixtureURL
+                    output = fixture == nil ? "번들에서 한국어 비교 오디오를 찾지 못했습니다." : ""
+                }
+                Text(fixture?.lastPathComponent ?? "선택된 오디오 파일 없음")
+                    .foregroundStyle(.secondary)
+            }
             Picker("모델", selection: $variant) {
                 ForEach(SpeechComparison.Variant.allCases) { variant in
                     Text(variant.rawValue).tag(variant)
                 }
             }
+            .pickerStyle(.segmented)
             TextField("Dictation 힌트 (쉼표로 구분)", text: $hints)
             HStack {
-                Button("선택 모델 실행") { run([variant]) }
-                Button("세 가지 비교") { run(SpeechComparison.Variant.allCases) }
+                Button("선택 모델 실행") { run([variant]) }.disabled(fixture == nil)
+                Button("세 가지 비교") { run(SpeechComparison.Variant.allCases) }.disabled(fixture == nil)
                 Button("선택 모델 설치") { install() }
                 if running { ProgressView().controlSize(.small) }
             }
@@ -145,6 +153,7 @@ private struct SpeechComparisonView: View {
     }
 
     private func run(_ variants: [SpeechComparison.Variant]) {
+        guard let fixture else { return }
         running = true
         output = ""
         let input = hints
@@ -152,7 +161,7 @@ private struct SpeechComparisonView: View {
             defer { running = false }
             for variant in variants {
                 let report: String
-                do { report = try await SpeechComparison.run(variant, hints: input) }
+                do { report = try await SpeechComparison.run(variant, hints: input, fixture: fixture) }
                 catch { report = "\(variant.rawValue)\n\(error.localizedDescription)" }
                 if !output.isEmpty { output += "\n\n" }
                 output += report
@@ -197,13 +206,16 @@ private struct SpeechComparisonView: View {
         window.contentView = NSHostingView(rootView: SpeechComparisonView())
         window.center()
         window.makeKeyAndOrderFront(nil)
-        NSApp.activate()
         self.window = window
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     private func runCommandLine(download: Bool) async {
+        guard let fixture = SpeechComparison.fixtureURL else {
+            print("번들에서 한국어 비교 오디오를 찾지 못했습니다.")
+            exit(1)
+        }
         print("macOS \(ProcessInfo.processInfo.operatingSystemVersionString) · \(SpeechComparison.locale)")
         print("첫 오디오 입력부터 측정 · 모델 준비 시간 제외\n")
         var failed = false
@@ -213,7 +225,7 @@ private struct SpeechComparisonView: View {
                     let module = try await variant.makeModule()
                     try await SpeechComparison.ready(module, download: true)
                 }
-                print(try await SpeechComparison.run(variant, hints: SpeechComparison.defaultHints))
+                print(try await SpeechComparison.run(variant, hints: SpeechComparison.defaultHints, fixture: fixture))
             } catch {
                 print("\(variant.rawValue)\n\(error.localizedDescription)")
                 failed = true
