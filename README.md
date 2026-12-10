@@ -18,6 +18,8 @@
 
 실행 중에 업데이트를 준비하려면 `./scripts/build.sh --stage`를 사용하세요. 받아쓰기가 끝난 뒤 메뉴 막대에서 앱을 종료하고 `./scripts/run.sh`를 실행하면, 기존 앱과 서명 요구 사항이 일치하는 준비본이 적용됩니다. 번들 식별자와 저장된 설정은 기존 설치와 같습니다.
 
+앱 아이콘을 수정할 때는 `Resources/Blaaa.svg`를 편집하고, 테두리 없이 정사각형 전체를 채운 1024 × 1024 PNG를 `Resources/Blaaa.png`로 내보내세요. `./scripts/generate-app-icon.sh`를 실행하면 이 PNG로부터 번들에 넣을 `Resources/Blaaa.icns`가 생성됩니다.
+
 ## 처음 사용
 
 1. 패널 설정에서 **마이크**, **Device Control and Data Access** (일부 macOS 버전에서는 Accessibility), **입력 모니터링**을 허용합니다. 거부한 마이크 권한은 시스템 설정 → 개인정보 보호 및 보안 → 마이크에서 변경하세요.
