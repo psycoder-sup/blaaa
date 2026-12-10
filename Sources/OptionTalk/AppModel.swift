@@ -95,7 +95,6 @@ import OptionTalkCore
         keys.select(shortcut)
         status = "\(shortcut.label)을 누른 채 말하세요"
         refreshPermissions()
-        expanded = !UserDefaults.standard.bool(forKey: "onboarded") || !microphone || !accessibility || !inputMonitoring
         configureKeyActions()
         if !keys.start() { status = "키 감시 연결 실패 · 입력 모니터링 권한을 확인해 주세요."; error = true }
         timer = Timer(timeInterval: 0.12, repeats: true) { [weak self] _ in
