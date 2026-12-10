@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256" role="img" aria-labelledby="title description">
+  <title id="title">Blaaa icon — speech to text</title>
+  <desc id="description">An open ivory speech bubble contains two lines of text and ends at a mint insertion cursor.</desc>
+  <defs>
+    <linearGradient id="tile" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0" stop-color="#323D83"/>
+      <stop offset=".55" stop-color="#22295F"/>
+      <stop offset="1" stop-color="#15183E"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" fill="url(#tile)"/>
+  <path d="M145 82H94a39 39 0 0 0-39 39v3a39 39 0 0 0 29 38l-8 15 30-14h39"
+        fill="none" stroke="#F9F7EE" stroke-width="11"
+        stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M89 112h51m-51 22h30"
+        fill="none" stroke="#F9F7EE" stroke-width="9"
+        stroke-linecap="round"/>
+  <path d="M171 91h30m-15 0v70m-15 0h30"
+        fill="none" stroke="#B8F5B0" stroke-width="11"
+        stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

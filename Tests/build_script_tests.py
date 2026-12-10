@@ -18,6 +18,8 @@ class BuildScriptSafetyTests(unittest.TestCase):
             (self.root / folder).mkdir(parents=True)
         shutil.copyfile(ROOT / "scripts/build.sh", self.root / "scripts/build.sh")
         (self.root / "Resources/Info.plist").write_text("test plist")
+        self.icon = self.root / "Resources/Blaaa.icns"
+        self.icon.write_bytes(b"test icon")
         (self.root / "build/swift/release/OptionTalk").write_text("new executable")
         self.old = self.root / "build/OptionTalk.app/Contents/MacOS/OptionTalk"
         self.old.write_text("existing granted app")
@@ -85,6 +87,19 @@ class BuildScriptSafetyTests(unittest.TestCase):
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertIn("Unchanged signed app preserved", second.stdout)
         self.assertEqual(before, self.old.stat().st_mtime_ns)
+
+    def test_icon_change_is_packaged_and_invalidates_bundle_fingerprint(self):
+        first = self.run_build()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        bundled_icon = self.old.parents[1] / "Resources/Blaaa.icns"
+        self.assertEqual(bundled_icon.read_bytes(), self.icon.read_bytes())
+
+        self.icon.write_bytes(b"updated test icon")
+        self.assertNotEqual(self.run_build(PROCESS_STATUS="0").returncode, 0)
+        self.assertEqual(bundled_icon.read_bytes(), b"test icon")
+        updated = self.run_build()
+        self.assertEqual(updated.returncode, 0, updated.stderr)
+        self.assertEqual(bundled_icon.read_bytes(), self.icon.read_bytes())
 
 
 if __name__ == "__main__":
