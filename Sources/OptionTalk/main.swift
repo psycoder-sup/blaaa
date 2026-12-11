@@ -14,7 +14,7 @@ import OptionTalkCore
         let arguments = CommandLine.arguments
         if arguments.contains("--preload-check") {
             Task {
-                await model.checkModel(download: false)
+                await model.checkModel()
                 print(model.modelStatus)
                 exit(model.modelReady ? 0 : 1)
             }

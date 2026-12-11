@@ -158,17 +158,28 @@ struct OverlayView: View {
             }
             .pickerStyle(.segmented)
             .disabled(model.busy)
-            Picker("인식 언어", selection: $model.locale) {
-                Text("한국어").tag("ko-KR")
-                Text("English").tag("en-US")
+            Toggle("키보드 입력 언어 따르기", isOn: $model.followKeyboard)
+                .accessibilityIdentifier("OptionTalkFollowKeyboard")
+            if model.followKeyboard {
+                Text("두벌식은 한국어, ABC는 English로 인식합니다. 그 외 입력 소스에는 아래 선택을 사용합니다.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Picker(model.followKeyboard ? "기본 인식 언어" : "인식 언어", selection: $model.manualLanguage) {
+                ForEach(DictationLanguage.allCases, id: \.self) { language in
+                    Text(language.label).tag(language)
+                }
             }
             .pickerStyle(.segmented)
-            .disabled(model.busy || model.preparingModel)
-            Text(model.modelStatus).font(.caption)
+            .accessibilityIdentifier("OptionTalkManualLanguage")
+            Text(model.modelStatus)
+                .font(.caption)
+                .accessibilityIdentifier("OptionTalkLanguageModelStatus")
             Button(model.preparingModel ? "모델 준비 중…" : "모델 준비") {
-                Task { await model.checkModel(download: true) }
+                model.prepareModel()
             }
-            .disabled(model.preparingModel || model.busy)
+            .disabled(!model.canPrepareModel)
+            .accessibilityIdentifier("OptionTalkPrepareLanguageModel")
             Text("음성 인식은 기기에서만 실행됩니다. 모델 다운로드에는 인터넷이 필요합니다.")
                 .font(.caption)
                 .foregroundStyle(.secondary)

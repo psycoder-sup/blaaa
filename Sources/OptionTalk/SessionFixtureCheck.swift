@@ -38,7 +38,7 @@ struct SessionFixtureConfiguration {
         }
         let speech = FixtureSpeech()
         let model = AppModel(sessionFixture: SessionFixtureConfiguration(pid: pid, allowPaste: web, speech: speech))
-        model.armSessionFixture()
+        await model.armSessionFixture()
         defer { model.shutdown() }
         let button = scenario.hasPrefix("button-")
         let change = button ? String(scenario.dropFirst("button-".count)) : scenario

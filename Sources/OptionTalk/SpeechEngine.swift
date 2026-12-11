@@ -8,6 +8,15 @@ struct TalkError: LocalizedError {
     var errorDescription: String? { message }
 }
 
+struct UnsupportedSpeechLocale: LocalizedError {
+    let identifier: String
+    var errorDescription: String? { "이 기기의 \(identifier) 온디바이스 음성 인식을 지원하지 않습니다." }
+}
+
+struct SpeechAssetsMissing: LocalizedError {
+    var errorDescription: String? { "언어 모델이 설치되지 않았습니다. ‘모델 준비’를 먼저 눌러 주세요." }
+}
+
 enum LocalModule {
     case speech(SpeechTranscriber), dictation(DictationTranscriber)
     var module: any SpeechModule {
@@ -24,7 +33,7 @@ enum LocalModule {
         if let locale = await DictationTranscriber.supportedLocale(equivalentTo: requested) {
             return .dictation(DictationTranscriber(locale: locale, preset: .progressiveShortDictation))
         }
-        throw TalkError("이 기기의 \(identifier) 온디바이스 음성 인식을 지원하지 않습니다. 원격 인식은 사용하지 않습니다.")
+        throw UnsupportedSpeechLocale(identifier: identifier)
     }
 }
 
@@ -105,7 +114,7 @@ final class AudioBridge: @unchecked Sendable {
 
     static func make(module: LocalModule, preload: Bool) async throws -> PreparedSpeech {
         guard await AssetInventory.status(forModules: [module.module]) == .installed else {
-            throw TalkError("언어 모델이 설치되지 않았습니다. ‘모델 준비’를 먼저 눌러 주세요.")
+            throw SpeechAssetsMissing()
         }
         try Task.checkCancellation()
         guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module.module]) else {

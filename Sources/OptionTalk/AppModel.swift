@@ -1,6 +1,5 @@
 import AppKit
 import AVFoundation
-import Speech
 import SwiftUI
 import OptionTalkCore
 
@@ -24,28 +23,33 @@ import OptionTalkCore
     @Published var recording = false
     @Published var error = false
     @Published var expanded = false
-    @Published var locale = UserDefaults.standard.string(forKey: "locale") ?? "ko-KR" {
+    @Published var manualLanguage: DictationLanguage {
         didSet {
-            guard locale != oldValue else { return }
-            UserDefaults.standard.set(locale, forKey: "locale")
-            cancel("언어 변경으로 취소했습니다.")
-            modelReady = false
-            preloadedSpeech = nil
-            modelStatus = "선택한 언어의 모델을 확인하는 중…"
-            Task { await checkModel(download: false) }
+            guard manualLanguage != oldValue else { return }
+            languageDefaults.set(manualLanguage.rawValue, forKey: "locale")
+            refreshLanguage()
+        }
+    }
+    @Published var followKeyboard: Bool {
+        didSet {
+            guard followKeyboard != oldValue else { return }
+            languageDefaults.set(followKeyboard, forKey: "followKeyboard")
+            refreshLanguage()
         }
     }
     @Published var allowPaste = UserDefaults.standard.bool(forKey: "allowPaste") {
         didSet { UserDefaults.standard.set(allowPaste, forKey: "allowPaste") }
     }
-    @Published var modelStatus = "온디바이스 모델 확인 중…"
-    @Published private(set) var modelReady = false
-    @Published var preparingModel = false
+    @Published private var nextLanguage: DictationLanguage
+    @Published private var activeLanguage: DictationLanguage?
+    @Published private var languageModels: [DictationLanguage: LanguageModelState] = [:]
+    @Published private var preparingLanguage: DictationLanguage?
+    @Published private var downloadingModel = false
     @Published var microphone = false
     @Published var accessibility = false
     @Published var inputMonitoring = false
     private var machine = SessionMachine()
-    private var preloadedSpeech: PreparedSpeech?
+    private var modelWork: Task<Void, Never>?
     private var speech: DictationSpeech?
     private var target: InsertionTarget?
     private var work: Task<Void, Never>?
@@ -53,10 +57,61 @@ import OptionTalkCore
     private var timer: Timer?
     private var activationObserver: NSObjectProtocol?
     private var sleepObserver: NSObjectProtocol?
+    private var keyboardObserver: NSObjectProtocol?
+    private let languageDefaults: UserDefaults
+    private let readKeyboard: @MainActor () -> KeyboardInputSource?
+    private let prepareSpeech: @MainActor (DictationLanguage, Bool) async -> LanguageModelState
     private let sessionFixture: SessionFixtureConfiguration?
+    private let modelBlockedMessage = "설정에서 인식 언어의 모델 상태를 확인해 주세요."
     let keys = GlobalKeys()
-    init(sessionFixture: SessionFixtureConfiguration? = nil) {
+    init(
+        sessionFixture: SessionFixtureConfiguration? = nil,
+        languageDefaults: UserDefaults = .standard,
+        readKeyboard: @escaping @MainActor () -> KeyboardInputSource? = { SelectedKeyboardInput.read() },
+        prepareSpeech: (@MainActor (DictationLanguage, Bool) async -> LanguageModelState)? = nil
+    ) {
         self.sessionFixture = sessionFixture
+        self.languageDefaults = languageDefaults
+        self.readKeyboard = readKeyboard
+        self.prepareSpeech = prepareSpeech ?? { language, download in
+            if sessionFixture != nil { return .ready(nil) }
+            return await LanguageModel.prepare(language, download: download)
+        }
+        let manual = languageDefaults.string(forKey: "locale").flatMap(DictationLanguage.init(rawValue:)) ?? .korean
+        let follow = languageDefaults.bool(forKey: "followKeyboard")
+        manualLanguage = manual
+        followKeyboard = follow
+        nextLanguage = (follow ? readKeyboard()?.dictationLanguage : nil) ?? manual
+    }
+
+    private var displayedLanguage: DictationLanguage { activeLanguage ?? nextLanguage }
+    var preparingModel: Bool { preparingLanguage == displayedLanguage || languageModels[displayedLanguage] == nil }
+    var modelReady: Bool {
+        if case .ready = languageModels[displayedLanguage] { return true }
+        return false
+    }
+    var canPrepareModel: Bool {
+        guard !busy, modelWork == nil else { return false }
+        switch languageModels[nextLanguage] {
+        case .needsDownload, .failed: return true
+        default: return false
+        }
+    }
+    var modelStatus: String {
+        let language = displayedLanguage
+        let detail: String
+        if preparingLanguage == language {
+            detail = downloadingModel ? "Apple 모델 다운로드 준비 중…" : "온디바이스 모델 확인 중…"
+        } else {
+            switch languageModels[language] {
+            case nil: detail = "온디바이스 모델 확인 대기 중…"
+            case .needsDownload: detail = "모델 설치 필요 · ‘모델 준비’를 눌러 주세요."
+            case .unsupported: detail = "이 기기에서 온디바이스 모델을 지원하지 않습니다."
+            case .failed(let message): detail = "모델 준비 실패 · \(message)"
+            case .ready(let prepared): detail = prepared.map { "\($0.name) · 준비 완료" } ?? "온디바이스 모델 준비 완료"
+            }
+        }
+        return "\(language.label) · \(detail)"
     }
     var showTestField: (() -> Void)?
     var accessibilityLabel: String {
@@ -117,7 +172,15 @@ import OptionTalkCore
         sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.cancel("잠자기로 취소했습니다.") }
         }
-        Task { await checkModel(download: false) }
+        keyboardObserver = DistributedNotificationCenter.default().addObserver(
+            forName: SelectedKeyboardInput.didChange, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.followKeyboard else { return }
+                self.refreshLanguage()
+            }
+        }
+        refreshLanguage()
     }
     private func configureKeyActions() {
         keys.onHold = { [weak self] down in
@@ -163,40 +226,52 @@ import OptionTalkCore
         status = !missing.isEmpty ? "필요한 권한: \(missing.joined(separator: " · "))" : connected ? "권한·키 감시 준비 완료 · \(shortcut.label)을 누르세요" : "키 감시 연결 실패 · 앱을 다시 실행해 주세요."
         error = !missing.isEmpty || !connected
     }
-    func checkModel(download: Bool) async {
-        guard !preparingModel, !busy else { return }
-        preparingModel = true; defer { preparingModel = false }
-        let requested = locale
-        var retryLatest = false
-        defer { if retryLatest { Task { await checkModel(download: false) } } }
-        do {
-            let chosen = try await LocalModule.select(requested)
-            let state = await AssetInventory.status(forModules: [chosen.module])
-            guard requested == locale else { retryLatest = true; return }
-            switch state {
-            case .unsupported: throw TalkError("이 언어·기기의 온디바이스 모델을 지원하지 않습니다.")
-            case .installed: break
-            default:
-                if !download { modelStatus = "\(chosen.name) · 모델 다운로드 필요"; modelReady = false; return }
-                modelStatus = "\(chosen.name) · Apple 모델 다운로드 중…"
-                if let request = try await AssetInventory.assetInstallationRequest(supporting: [chosen.module]) { try await request.downloadAndInstall() }
-            }
-            guard requested == locale else { retryLatest = true; return }
-            modelStatus = "\(chosen.name) · 미리 불러오는 중…"
-            PipelineDiagnostics.shared.record("MODEL_PRELOAD_BEGIN", fields: ["locale": requested])
-            let prepared = try await PreparedSpeech.make(module: chosen, preload: true)
-            guard requested == locale else { retryLatest = true; return }
-            preloadedSpeech = prepared
-            modelReady = true
-            modelStatus = "\(prepared.name) · 준비 완료"
-            PipelineDiagnostics.shared.record("MODEL_PRELOAD_READY", fields: ["locale": requested])
-        } catch {
-            guard requested == locale else { retryLatest = true; return }
-            preloadedSpeech = nil
-            modelReady = false
-            modelStatus = "모델 준비 실패 · \(error.localizedDescription)"
-            PipelineDiagnostics.shared.record("MODEL_PRELOAD_FAILED", fields: ["locale": requested])
+    private func resolveLanguage() -> DictationLanguage {
+        (followKeyboard ? readKeyboard()?.dictationLanguage : nil) ?? manualLanguage
+    }
+
+    func refreshLanguage() {
+        let language = resolveLanguage()
+        if nextLanguage != language { nextLanguage = language }
+        if modelReady && status == modelBlockedMessage {
+            status = "\(shortcut.label)을 누른 채 말하세요"
+            error = false
         }
+        prepareNextLanguage()
+    }
+
+    private func prepareNextLanguage() {
+        guard !busy, modelWork == nil, languageModels[nextLanguage] == nil else { return }
+        startModelPreparation(for: nextLanguage, download: false)
+    }
+
+    func prepareModel() {
+        let requested = nextLanguage
+        guard !busy, modelWork == nil else { return }
+        // A click authorizes only the language shown in the panel.
+        guard requested == resolveLanguage() else { refreshLanguage(); return }
+        guard canPrepareModel else { return }
+        startModelPreparation(for: requested, download: true)
+    }
+
+    private func startModelPreparation(for language: DictationLanguage, download: Bool) {
+        preparingLanguage = language
+        downloadingModel = download
+        modelWork = Task { [weak self, prepareSpeech] in
+            guard !Task.isCancelled else { return }
+            let result = await prepareSpeech(language, download)
+            guard let self, !Task.isCancelled else { return }
+            self.languageModels[language] = result
+            self.modelWork = nil
+            self.preparingLanguage = nil
+            self.downloadingModel = false
+            self.refreshLanguage()
+        }
+    }
+
+    func checkModel() async {
+        refreshLanguage()
+        while let modelWork { await modelWork.value }
     }
     func holdButton(_ down: Bool) {
         guard down != buttonHeld else { return }
@@ -226,7 +301,16 @@ import OptionTalkCore
         PipelineDiagnostics.shared.record("SESSION_BEGIN", fields: ["trigger": fromButton ? "button" : "global", "side": shortcut.rawValue])
         trace("\(shortcut.label) 누름")
         guard !busy else { trace("기존 세션 처리 중 · 반복 누름 무시"); PipelineDiagnostics.shared.record("BLOCKED_BUSY"); return }
-        guard !preparingModel else { status = "언어 모델 준비 중입니다. 완료 후 다시 눌러 주세요."; error = true; trace(status); PipelineDiagnostics.shared.record("BLOCKED_MODEL_LOADING"); return }
+        // Read at press time even if the distributed notification is still queued.
+        refreshLanguage()
+        let language = nextLanguage
+        guard case .ready(let preloaded) = languageModels[language] else {
+            status = modelBlockedMessage
+            error = true
+            expanded = true
+            PipelineDiagnostics.shared.record("BLOCKED_MODEL_NOT_READY", fields: ["locale": language.rawValue])
+            return
+        }
         let speech: DictationSpeech
         if let sessionFixture {
             speech = sessionFixture.speech
@@ -236,20 +320,19 @@ import OptionTalkCore
                 let missing = [(!microphone, "마이크"), (!fromButton && !inputMonitoring, "입력 모니터링")].compactMap { $0.0 ? $0.1 : nil }
                 status = "필요한 권한: \(missing.joined(separator: " · "))"; error = true; expanded = true; trace(status); PipelineDiagnostics.shared.record("BLOCKED_PERMISSION"); return
             }
-            guard modelReady else { status = "설정에서 언어 모델을 준비해 주세요."; error = true; expanded = true; trace(status); return }
             speech = SpeechSession()
         }
         guard let id = machine.begin() else { return }
         buttonSession = fromButton
+        activeLanguage = language
+        languageModels[language] = .ready(nil)
         text = ""; error = false; busy = true; status = "마이크 준비 중…"
         self.speech = speech
         timeout = Task { try? await Task.sleep(nanoseconds: 15_000_000_000); if !Task.isCancelled, self.machine.id == id { self.cancel("마이크 준비 시간이 초과됐습니다. 오디오 장치·모델을 확인해 주세요.") } }
         work = Task { [self] in
             do {
                 guard machine.id == id, !Task.isCancelled else { speech.cancel(); return }
-                let preloaded = preloadedSpeech
-                preloadedSpeech = nil
-                try await speech.start(locale: locale, preloaded: preloaded, onFailure: { [weak self] message in
+                try await speech.start(locale: language.rawValue, preloaded: preloaded, onFailure: { [weak self] message in
                     guard self?.machine.id == id else { return }; self?.fail(message, id: id)
                 }) { [weak self] partial in
                     guard self?.machine.id == id else { return }; self?.text = partial
@@ -263,7 +346,13 @@ import OptionTalkCore
                 PipelineDiagnostics.shared.record("SESSION_RECORDING")
                 recording = true; status = "듣고 있어요 · 놓는 시점의 커서에 입력 · Esc 취소"
                 timeout = Task { try? await Task.sleep(nanoseconds: 120_000_000_000); if !Task.isCancelled, self.machine.id == id { self.cancel("2분 제한으로 취소했습니다.") } }
-            } catch { if machine.id == id { fail(error.localizedDescription, id: id) } }
+            } catch {
+                guard machine.id == id else { return }
+                if error is SpeechAssetsMissing { languageModels[language] = .needsDownload }
+                if error is UnsupportedSpeechLocale { languageModels[language] = .unsupported }
+                if !modelReady { expanded = true }
+                fail(error.localizedDescription, id: id)
+            }
         }
     }
     private func release(captureTarget: Bool = true) {
@@ -321,15 +410,18 @@ import OptionTalkCore
         text = ""
         machine.cancel(); cancelResources(); status = reason; error = true; trace(reason)
     }
-    func armSessionFixture() {
+    func armSessionFixture() async {
         precondition(sessionFixture != nil)
         configureKeyActions()
+        await checkModel()
     }
     private func cancelResources() {
         work?.cancel(); work = nil; timeout?.cancel(); timeout = nil
         speech?.cancel(); speech = nil; target?.stopObserving(); target = nil
         busy = false; recording = false
         buttonSession = false
+        activeLanguage = nil
+        refreshLanguage()
     }
     func runAudioFixture(_ url: URL) async {
         guard !busy else { return }
@@ -358,5 +450,10 @@ import OptionTalkCore
         } catch { status = "음성 파일 검사 실패: \(error.localizedDescription)"; self.error = true; PipelineDiagnostics.shared.record("FIXTURE_FAILED") }
         trace(status)
     }
-    func shutdown() { cancel(); keys.stop(); timer?.invalidate() }
+    func shutdown() {
+        cancel(); keys.stop(); timer?.invalidate()
+        modelWork?.cancel()
+        modelWork = nil
+        if let keyboardObserver { DistributedNotificationCenter.default().removeObserver(keyboardObserver) }
+    }
 }
