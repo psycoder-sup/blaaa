@@ -1,4 +1,8 @@
+#if DEBUG
+@testable import BlaaaCompanionLink
+#else
 import BlaaaCompanionLink
+#endif
 import Network
 import XCTest
 
