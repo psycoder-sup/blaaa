@@ -58,7 +58,7 @@ import OptionTalkCore
     private(set) var invalidated = false
     private var observer: AXObserver?
     private var watched: [(AXUIElement, String)] = []
-    init(expectedPID: pid_t? = nil) throws {
+    init(expectedPID: pid_t? = nil, requireCaretObservation: Bool = false) throws {
         guard AXIsProcessTrusted() else { throw TalkError("손쉬운 사용 권한이 필요합니다.") }
         guard let app = NSWorkspace.shared.frontmostApplication,
               expectedPID == nil || app.processIdentifier == expectedPID,
@@ -86,6 +86,15 @@ import OptionTalkCore
                 }
             }
             CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+        }
+        if requireCaretObservation {
+            let required = [kAXFocusedUIElementChangedNotification, kAXFocusedWindowChangedNotification,
+                            kAXSelectedTextChangedNotification, kAXValueChangedNotification]
+            guard initial.length == 0, !AX.isWebContent(element), AX.settable(element, kAXSelectedTextAttribute),
+                  required.allSatisfy({ name in watched.contains { $0.1 == name } }), validate() else {
+                stopObserving()
+                throw TalkError("The companion needs an observable native text caret.")
+            }
         }
     }
     private static func fingerprint(pid: pid_t, element: AXUIElement) throws -> TargetFingerprint {
@@ -116,6 +125,17 @@ import OptionTalkCore
             CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
         }
         observer = nil; watched = []
+    }
+    /// The companion issues one direct write to this element. It never posts events or uses the clipboard.
+    func writeCompanionText(_ text: String) -> (() -> Bool)? {
+        guard initial.length == 0, !AX.isWebContent(element), AX.settable(element, kAXSelectedTextAttribute),
+              validate(text: text) else { return nil }
+        let expected = NSMutableString(string: initial.value)
+        expected.insert(text, at: initial.location)
+        _ = AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFString)
+        return { [element] in
+            (AX.get(element, kAXValueAttribute) as? String)?.utf16.elementsEqual((expected as String).utf16) == true
+        }
     }
     func insert(_ text: String, allowPaste: Bool, forceSelectedTextForFixture: Bool = false) async throws -> String {
         guard validate(text: text) else { throw TalkError("입력 대상이나 커서가 바뀌었습니다. 패널에서 텍스트를 복사해 주세요.") }

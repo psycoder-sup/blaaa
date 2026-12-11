@@ -45,20 +45,28 @@ final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
             let alternate = mode == "session-web" ? "<input id='alternate' value='ab😀cd'>" : ""
             web.loadHTMLString("<meta charset='utf-8'>" + field + alternate, baseURL: nil)
             show(web)
-        } else if mode == "session-native" {
+        } else if mode == "session-native" || mode == "companion-native" {
             let content = window.contentView!
             let text = SessionTextView(frame: NSRect(x: 20, y: 100, width: 440, height: 75))
             let alternate = SessionTextView(frame: NSRect(x: 20, y: 10, width: 440, height: 75))
             for field in [text, alternate] {
                 field.isRichText = false
                 field.string = baseline
-                field.setSelectedRange(NSRange(location: 2, length: 2))
+                field.setSelectedRange(NSRange(location: 2, length: mode == "session-native" ? 2 : 0))
                 content.addSubview(field)
             }
             self.text = text
             self.alternate = alternate
             show(text)
             monitorSession { [weak self] command, respond in self?.updateNative(command, respond: respond) }
+        } else if mode == "companion-secure" {
+            let field = NSSecureTextField(frame: NSRect(x: 20, y: 120, width: 440, height: 30))
+            field.stringValue = baseline
+            window.contentView?.addSubview(field)
+            show(field)
+            monitorSession { [weak field] _, respond in
+                respond(field?.stringValue == "ab😀cd" ? "unchanged" : "modified")
+            }
         } else {
             let text = mode == "noop" ? UnresponsiveTextView(frame: window.contentView!.bounds) :
                 NSTextView(frame: window.contentView!.bounds)
@@ -136,6 +144,7 @@ final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         guard let text, let alternate else { return }
         switch command {
         case "move": text.setSelectedRange(NSRange(location: text.string.utf16.count, length: 0))
+        case "return-caret": text.setSelectedRange(NSRange(location: 2, length: 0))
         case "recreate":
             let replacement = SessionTextView(frame: text.frame)
             replacement.isRichText = false

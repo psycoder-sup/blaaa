@@ -2,13 +2,19 @@ import AppKit
 import SwiftUI
 import Combine
 import OptionTalkCore
+import BlaaaCompanionLink
 
-@MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
+@MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let model = AppModel()
     var panel: OverlayPanel!
     var testWindow: NSWindow?
     var statusItem: NSStatusItem!
     var resizeSubscription: AnyCancellable?
+    private lazy var companion = CompanionReceiver { [weak self] in self?.model.busy == false }
+    private var companionSubscription: AnyCancellable?
+    private let companionToggle = NSMenuItem()
+    private let companionPair = NSMenuItem()
+    private let companionStatus = NSMenuItem()
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         let arguments = CommandLine.arguments
@@ -29,6 +35,11 @@ import OptionTalkCore
             Task { exit(await SessionFixtureCheck.run(pid: pid, report: report, scenario: arguments[4], web: arguments[5] == "web") ? 0 : 1) }
             return
         }
+        if arguments.count == 5, arguments[1] == "--companion-fixture", let pid = pid_t(arguments[2]) {
+            let report = URL(fileURLWithPath: arguments[3])
+            Task { exit(await CompanionFixtureCheck.run(pid: pid, report: report, scenario: arguments[4]) ? 0 : 1) }
+            return
+        }
         if let index = arguments.firstIndex(of: "--speech-fixture"), arguments.count > index + 1 {
             let url = URL(fileURLWithPath: arguments[index + 1])
             Task { await model.runAudioFixture(url); NSApp.terminate(nil) }
@@ -46,10 +57,25 @@ import OptionTalkCore
         menu.addItem(withTitle: "패널 펼치기", action: #selector(expandPanel), keyEquivalent: "")
         menu.addItem(withTitle: "패널 위치 초기화", action: #selector(resetPanelPosition), keyEquivalent: "")
         menu.addItem(withTitle: "전용 테스트 필드", action: #selector(showTest), keyEquivalent: "")
+        let phone = NSMenuItem(title: "iPhone Companion", action: nil, keyEquivalent: "")
+        let phoneMenu = NSMenu(title: phone.title)
+        phoneMenu.delegate = self
+        companionToggle.action = #selector(toggleCompanion)
+        companionPair.title = "Show pairing code"
+        companionPair.action = #selector(showCompanionCode)
+        for item in [companionStatus, companionToggle, companionPair] {
+            item.target = self
+            phoneMenu.addItem(item)
+        }
+        phone.submenu = phoneMenu
+        menu.addItem(phone)
         menu.addItem(.separator()); menu.addItem(withTitle: "Blaaa 종료", action: #selector(quit), keyEquivalent: "q")
         for item in menu.items { item.target = self }; statusItem.menu = menu
         model.showTestField = { [weak self] in self?.showTest() }
         model.launch()
+        companionSubscription = model.$busy.removeDuplicates().sink { [weak self] busy in
+            if busy { self?.companion.invalidateCaret() }
+        }
         if CommandLine.arguments.contains("--test-field") || CommandLine.arguments.contains("--button-check") { showTest() }
     }
     @objc func showPanel() {
@@ -68,6 +94,37 @@ import OptionTalkCore
         panel?.fitOnScreen()
     }
     @objc func quit() { NSApp.terminate(nil) }
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        companionStatus.title = companion.status
+        companionPair.isHidden = companion.pairingCode == nil
+        companionToggle.title = companion.enabled ? "Turn receiver off" : "Turn receiver on"
+    }
+    @objc private func toggleCompanion() {
+        if companion.enabled {
+            companion.stop()
+        } else {
+            do {
+                try companion.start(code: PairingCode.generate())
+                showCompanionCode()
+            } catch {
+                let alert = NSAlert()
+                alert.messageText = "Couldn’t start the iPhone receiver"
+                alert.informativeText = "Try again and check Local Network access for Blaaa."
+                alert.runModal()
+            }
+        }
+    }
+    @objc private func showCompanionCode() {
+        guard let code = companion.pairingCode else { return }
+        let alert = NSAlert()
+        alert.messageText = "Pair Blaaa on iPhone"
+        alert.informativeText = "Enter this code in Blaaa on an iPhone on the same local network. Turning the receiver off revokes this code."
+        let label = NSTextField(labelWithString: code.display)
+        label.font = .monospacedSystemFont(ofSize: 14, weight: .semibold)
+        label.sizeToFit()
+        alert.accessoryView = label
+        alert.runModal()
+    }
     @objc func showTest() {
         model.cancel("테스트 필드를 열었습니다.")
         if testWindow == nil {
@@ -110,7 +167,10 @@ import OptionTalkCore
             }
         }
     }
-    func applicationWillTerminate(_ notification: Notification) { model.shutdown() }
+    func applicationWillTerminate(_ notification: Notification) {
+        companion.stop()
+        model.shutdown()
+    }
 }
 
 MainActor.assumeIsolated {
