@@ -120,7 +120,7 @@ import BlaaaCompanionLink
         } else {
             do {
                 let fixture = CommandLine.arguments.contains("--companion-controls-fixture")
-                try companion.start(code: PairingCode.generate(), advertise: !fixture)
+                try companion.start(code: PairingEnrollment.current.generate(), advertise: !fixture)
                 presentPairingCode(inTestWindow: inTestWindow)
             } catch {
                 let alert = NSAlert()
@@ -134,7 +134,9 @@ import BlaaaCompanionLink
         guard let code = companion.pairingCode else { return }
         let alert = NSAlert()
         alert.messageText = "Pair Blaaa on iPhone"
-        alert.informativeText = "Enter this code in Blaaa on an iPhone on the same local network. Turning the receiver off revokes this code."
+        alert.informativeText = PairingEnrollment.current.usesLocalPIN
+            ? "Enter this four-digit code in the provisioned Blaaa test app on your iPhone. Turning the receiver off revokes this code."
+            : "Enter this code in Blaaa on an iPhone on the same local network. Turning the receiver off revokes this code."
         let label = NSTextField(labelWithString: code.display)
         label.font = .monospacedSystemFont(ofSize: 14, weight: .semibold)
         label.sizeToFit()

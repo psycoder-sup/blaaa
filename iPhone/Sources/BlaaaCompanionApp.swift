@@ -115,10 +115,13 @@ private struct CompanionView: View {
                 .buttonStyle(.bordered)
         } else {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Turn on the iPhone receiver in Blaaa’s Mac menu, then enter the pairing code.")
+                Text(PairingEnrollment.current.usesLocalPIN
+                     ? "Turn on the receiver in the Mac test window and enter its four-digit code."
+                     : "Turn on the iPhone receiver in Blaaa, then enter the pairing code.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                SecureField("Mac pairing code", text: $code)
+                SecureField(PairingEnrollment.current.usesLocalPIN ? "Four-digit test code" : "Mac pairing code", text: $code)
+                    .keyboardType(PairingEnrollment.current.usesLocalPIN ? .numberPad : .default)
                     .textContentType(nil)
                     .textInputAutocapitalization(.characters)
                     .autocorrectionDisabled()
@@ -126,12 +129,22 @@ private struct CompanionView: View {
                     .padding(12)
                     .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
                     .accessibilityLabel("Mac pairing code")
+                    .onChange(of: code) { _, input in
+                        if PairingEnrollment.current.usesLocalPIN {
+                            code = String(decoding: input.utf8.filter { (48...57).contains($0) }.prefix(4), as: UTF8.self)
+                        }
+                    }
                 Button("Connect") {
-                    guard let pairing = PairingCode(code) else { return }
+                    guard let pairing = PairingEnrollment.current.parse(code) else { return }
                     model.connect(pairing)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(PairingCode(code) == nil)
+                .disabled(PairingEnrollment.current.parse(code) == nil)
+                if !PairingEnrollment.current.available {
+                    Text("This test build is missing its local pairing configuration.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
             .disabled(model.phase != .idle)
         }

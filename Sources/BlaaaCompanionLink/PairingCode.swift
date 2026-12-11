@@ -5,6 +5,7 @@ import Security
 
 public struct PairingCode {
     private let key: Data
+    private let shortDisplay: String?
     private static let cipher = tls_ciphersuite_t(rawValue: UInt16(TLS_PSK_WITH_AES_128_GCM_SHA256))!
     private static let identity = DispatchData("Blaaa-Companion-v1".utf8)
 
@@ -16,7 +17,10 @@ public struct PairingCode {
         return Self(key: Data(bytes))
     }
 
-    private init(key: Data) { self.key = key }
+    fileprivate init(key: Data, shortDisplay: String? = nil) {
+        self.key = key
+        self.shortDisplay = shortDisplay
+    }
 
     public init?(_ typedCode: String) {
         let hex = typedCode.uppercased().filter { !$0.isWhitespace && $0 != "-" }
@@ -35,7 +39,8 @@ public struct PairingCode {
     }
 
     public var display: String {
-        key.map { String(format: "%02X", $0) }.enumerated().map { index, byte in
+        if let shortDisplay { return shortDisplay }
+        return key.map { String(format: "%02X", $0) }.enumerated().map { index, byte in
             index > 0 && index.isMultiple(of: 2) ? "-" + byte : byte
         }.joined()
     }
@@ -70,6 +75,67 @@ public struct PairingCode {
         let security = metadata.securityProtocolMetadata
         return sec_protocol_metadata_get_negotiated_tls_protocol_version(security) == .TLSv12 &&
                sec_protocol_metadata_get_negotiated_tls_ciphersuite(security) == cipher
+    }
+}
+
+/// The compile-time flag and a signed, locally injected seed are both required for PIN entry.
+public struct PairingEnrollment {
+    #if DEBUG || BLAAA_LOCAL_ACCEPTANCE_PAIRING
+    private let seed: SymmetricKey?
+
+    init(acceptanceSeed: Data?) {
+        seed = acceptanceSeed.flatMap { $0.count == 32 ? SymmetricKey(data: $0) : nil }
+        usesLocalPIN = true
+    }
+    #endif
+
+    private init() {
+        #if DEBUG || BLAAA_LOCAL_ACCEPTANCE_PAIRING
+        seed = nil
+        #endif
+        usesLocalPIN = false
+    }
+
+    public static let current: Self = {
+        #if BLAAA_LOCAL_ACCEPTANCE_PAIRING
+        let url = Bundle.main.url(forResource: "BlaaaLocalPairing", withExtension: "seed")
+        return Self(acceptanceSeed: url.flatMap { try? Data(contentsOf: $0) })
+        #else
+        return Self()
+        #endif
+    }()
+
+    public let usesLocalPIN: Bool
+
+    public var available: Bool {
+        #if DEBUG || BLAAA_LOCAL_ACCEPTANCE_PAIRING
+        return !usesLocalPIN || seed != nil
+        #else
+        return true
+        #endif
+    }
+
+    public func generate() throws -> PairingCode {
+        #if DEBUG || BLAAA_LOCAL_ACCEPTANCE_PAIRING
+        if usesLocalPIN {
+            let digits = String(format: "%04d", Int.random(in: 0..<10_000))
+            guard let pairing = parse(digits) else { throw CocoaError(.fileReadCorruptFile) }
+            return pairing
+        }
+        #endif
+        return try PairingCode.generate()
+    }
+
+    public func parse(_ input: String) -> PairingCode? {
+        #if DEBUG || BLAAA_LOCAL_ACCEPTANCE_PAIRING
+        if usesLocalPIN {
+            guard let seed, input.utf8.count == 4, input.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
+            let message = Data("Blaaa local acceptance TLS PSK v1\u{0}".utf8) + Data(input.utf8)
+            let key = Data(HMAC<SHA256>.authenticationCode(for: message, using: seed))
+            return PairingCode(key: key, shortDisplay: input)
+        }
+        #endif
+        return PairingCode(input)
     }
 }
 

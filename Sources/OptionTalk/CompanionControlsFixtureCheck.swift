@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import BlaaaCompanionLink
 
 /// Drives this process’s visible controls over Accessibility using a loopback-only receiver.
 @MainActor enum CompanionControlsFixtureCheck {
@@ -29,6 +30,12 @@ import ApplicationServices
             try await press("BlaaaCompanionToggle", in: test)
             try await wait("pairing sheet opened and listener ready") {
                 window.attachedSheet != nil && app.companion.status == "Ready to pair"
+            }
+            if PairingEnrollment.current.usesLocalPIN {
+                guard let displayed = app.companion.pairingCode?.display,
+                      displayed.utf8.count == 4, displayed.utf8.allSatisfy({ (48...57).contains($0) }) else {
+                    throw TalkError("The provisioned test receiver did not prepare four numeric digits")
+                }
             }
             try await press("BlaaaPairingDone", in: test)
             try await wait("pairing sheet closed and original caret restored") {

@@ -15,6 +15,7 @@ build/
 *.log
 
 # Signing material and local configuration
+*.seed
 .signing-identity
 *.p12
 *.pfx
