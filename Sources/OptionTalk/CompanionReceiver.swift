@@ -10,6 +10,7 @@ import Network
     private let captureCompatibilityCaret: @MainActor () -> InsertionTarget?
     private let permitsClipboardFallback: @MainActor () -> Bool
     private let clipboard: @MainActor () -> NSPasteboard
+    private let secureInputEnabled: @MainActor () -> Bool
     private let store: any RememberedDeviceStore
     private var listener: NWListener?
     private var rememberedListener: NWListener?
@@ -46,6 +47,7 @@ import Network
          captureCompatibilityCaret: @escaping @MainActor () -> InsertionTarget? = { nil },
          permitsClipboardFallback: @escaping @MainActor () -> Bool = { false },
          clipboard: @escaping @MainActor () -> NSPasteboard = { .general },
+         secureInputEnabled: @escaping @MainActor () -> Bool = { IsSecureEventInputEnabled() },
          store: (any RememberedDeviceStore)? = nil,
          allowsInsertion: @escaping @MainActor () -> Bool) {
         self.store = store ?? KeychainRememberedDeviceStore()
@@ -53,6 +55,7 @@ import Network
         self.captureCompatibilityCaret = captureCompatibilityCaret
         self.permitsClipboardFallback = permitsClipboardFallback
         self.clipboard = clipboard
+        self.secureInputEnabled = secureInputEnabled
         self.allowsInsertion = allowsInsertion
         reloadRemembered()
     }
@@ -293,7 +296,7 @@ import Network
         case .stop(let id, let compatibilityPaste):
             guard gate.stop(id) else { return }
             invalidateCaret()
-            guard enabled, allowsInsertion(), !IsSecureEventInputEnabled() else {
+            guard enabled, allowsInsertion(), !secureInputEnabled() else {
                 channel.send(.released(id, false))
                 return
             }
@@ -345,7 +348,7 @@ import Network
     }
 
     private func deliver(_ text: String, id: UInt64, from channel: CompanionChannel) {
-        guard enabled, allowsInsertion(), !IsSecureEventInputEnabled(), CompanionProtocol.canInsert(text),
+        guard enabled, allowsInsertion(), !secureInputEnabled(), CompanionProtocol.canInsert(text),
               let deadline = releaseDeadline, ContinuousClock.now < deadline else {
             invalidateCaret()
             channel.send(.receipt(id, .unsafe))
@@ -377,7 +380,7 @@ import Network
             let isLive = {
                 !Task.isCancelled && self.enabled && self.peer === channel && channel.ready &&
                     self.releaseGeneration == release && self.allowsInsertion() &&
-                    !IsSecureEventInputEnabled() && ContinuousClock.now < deadline
+                    !self.secureInputEnabled() && ContinuousClock.now < deadline
             }
             guard isLive() else { return }
             let fallback = change.map { change in

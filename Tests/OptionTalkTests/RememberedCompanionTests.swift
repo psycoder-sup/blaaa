@@ -54,9 +54,11 @@ import XCTest
         let code: PairingCode
 
         init(clipboard: NSPasteboard? = nil,
-             canCopy: @escaping @MainActor () -> Bool = { false }) throws {
+             canCopy: @escaping @MainActor () -> Bool = { false },
+             isSecure: @escaping @MainActor () -> Bool = { false }) throws {
             receiver = CompanionReceiver(permitsClipboardFallback: canCopy,
-                                         clipboard: { clipboard ?? .general }, store: mac) { clipboard != nil }
+                                         clipboard: { clipboard ?? .general }, secureInputEnabled: isSecure,
+                                         store: mac) { clipboard != nil }
             link = PhoneLink(store: phone, attemptLimit: .seconds(2), browse: discovery.browse)
             code = try PairingCode.generate()
         }
@@ -133,7 +135,8 @@ import XCTest
         board.clearContents()
         board.setString("original", forType: .string)
         var ordinaryField = true
-        let f = try Fixture(clipboard: board, canCopy: { ordinaryField })
+        var secureInput = false
+        let f = try Fixture(clipboard: board, canCopy: { ordinaryField }, isSecure: { secureInput })
         defer { f.link.disconnect(); f.receiver.stop() }
         try await pair(f, remember: false)
         var messages: [CompanionMessage] = []
@@ -166,6 +169,11 @@ import XCTest
         XCTAssertFalse(f.link.send(.final(fourth, "sensitive release")))
 
         ordinaryField = true
+        secureInput = true
+        let secureRelease = try XCTUnwrap(f.link.markRelease())
+        try await waitUntil { messages.last == .released(secureRelease, false) }
+        XCTAssertFalse(f.link.send(.final(secureRelease, "secure input")))
+        secureInput = false
         let fifth = try XCTUnwrap(f.link.markRelease())
         try await waitUntil { messages.last == .released(fifth, true) }
         f.link.setForeground(false, enteringBackground: true)
