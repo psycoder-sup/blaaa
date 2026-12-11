@@ -90,6 +90,7 @@ import OptionTalkCore
         if requireCaretObservation {
             let required = [kAXFocusedUIElementChangedNotification, kAXFocusedWindowChangedNotification,
                             kAXSelectedTextChangedNotification, kAXValueChangedNotification]
+            // PID-addressed paste is queued to an app. It cannot bind delivery to this AX element.
             guard initial.length == 0, !AX.isWebContent(element), AX.settable(element, kAXSelectedTextAttribute),
                   required.allSatisfy({ name in watched.contains { $0.1 == name } }), validate() else {
                 stopObserving()

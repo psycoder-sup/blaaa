@@ -11,7 +11,26 @@ import Network
         do {
             guard NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "local.optiontalk.ax-fixture",
                   AXIsProcessTrusted() else { throw TalkError("Fixture identity or existing Accessibility grant is missing") }
-            try await wait("focused fixture") { NSWorkspace.shared.frontmostApplication?.processIdentifier == pid && AX.focused() != nil }
+            let web = scenario.hasPrefix("web")
+            let secure = scenario == "secure" || scenario == "web-secure"
+            try await wait("focused fixture") {
+                guard snapshot(report)?.first == "ready",
+                      NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+                      let focused = AX.focused() else { return false }
+                if secure { return AX.isSecure(focused) }
+                if web {
+                    return AX.isWebContent(focused) && !AX.isSecure(focused) &&
+                        AX.range(focused)?.location == 2 && AX.range(focused)?.length == 0
+                }
+                return true
+            }
+            if web && !secure {
+                // Show that the same WebKit caret is eligible for the existing manual route.
+                let manualTarget = try InsertionTarget(expectedPID: pid)
+                defer { manualTarget.stopObserving() }
+                guard manualTarget.validate() else { throw TalkError("WebKit caret failed manual-path validation") }
+            }
+            let clipboardChange = NSPasteboard.general.changeCount
             let code = try PairingCode.generate()
             let receiver = CompanionReceiver(expectedPID: pid) { true }
             try receiver.start(code: code, advertise: false)
@@ -32,7 +51,7 @@ import Network
 
             channel.send(.final(1, sample))
             channel.send(.stop(2))
-            let captured = CompanionMessage.released(2, scenario != "secure")
+            let captured = CompanionMessage.released(2, !secure && !web)
             try await wait("release-time caret captured or securely rejected") { messages.contains(captured) }
 
             if scenario == "move" || scenario == "roundtrip" {
@@ -40,6 +59,15 @@ import Network
             }
             if scenario == "roundtrip" {
                 try await command("return-caret", report: report)
+            }
+            if scenario == "focus" || scenario == "web-focus" {
+                try await command("focus", report: report)
+            }
+            if scenario == "recreate" || scenario == "web-recreate" {
+                try await command("recreate", report: report)
+            }
+            if scenario == "web-move" {
+                try await command("move", report: report)
             }
             let shouldInsert = scenario == "insert"
             channel.send(.stop(2)) // A duplicate stop cannot retarget the caret.
@@ -55,8 +83,9 @@ import Network
             }
             try await Task.sleep(for: .milliseconds(180))
             guard messages.filter({ $0 == receipt }).count == 1,
-                  snapshot(report).map({ Array($0.dropFirst()) }) == expected else {
-                throw TalkError("Duplicate delivery or unexpected fixture mutation")
+                  snapshot(report).map({ Array($0.dropFirst()) }) == expected,
+                  NSPasteboard.general.changeCount == clipboardChange else {
+                throw TalkError("Duplicate delivery, unexpected fixture mutation, or clipboard changed")
             }
             print("Companion fixture \(scenario): PASS")
             return true

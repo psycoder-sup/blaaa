@@ -22,6 +22,8 @@ final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     private var alternate: SessionTextView?
     private let baseline = "ab😀cd"
     private var lastCommand = "ready"
+    private var monitoredWeb: Bool { mode == "session-web" || mode.hasPrefix("companion-web") }
+    private var selectionEnd: Int { mode.hasPrefix("companion-") ? 2 : 4 }
     func applicationDidFinishLaunching(_ notification: Notification) {
         let main = NSMenu()
         let editItem = NSMenuItem()
@@ -34,15 +36,15 @@ final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
                           styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "OptionTalk AX Fixture"
         window.center()
-        if mode.hasPrefix("web") || mode == "session-web" {
+        if mode.hasPrefix("web") || monitoredWeb {
             let web = WKWebView(frame: window.contentView!.bounds)
             web.navigationDelegate = self
             window.contentView = web
-            let field = mode == "web-secure" ? "<input id='field' type='password' value='ab😀cd'>" :
+            let field = ["web-secure", "companion-web-secure"].contains(mode) ? "<input id='field' type='password' value='ab😀cd'>" :
                 mode == "web-area" ? "<textarea id='field'>ab😀cd</textarea>" :
                 mode == "web-rich" ? "<div id='field' contenteditable='true'>ab<b>😀</b>cd</div>" :
                 "<input id='field' value='ab😀cd'>"
-            let alternate = mode == "session-web" ? "<input id='alternate' value='ab😀cd'>" : ""
+            let alternate = monitoredWeb ? "<input id='alternate' value='ab😀cd'>" : ""
             web.loadHTMLString("<meta charset='utf-8'>" + field + alternate, baseURL: nil)
             show(web)
         } else if mode == "session-native" || mode == "companion-native" {
@@ -89,7 +91,7 @@ final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         webView.evaluateJavaScript("""
           const field = document.getElementById('field');
           field.focus();
-          if (field.setSelectionRange) field.setSelectionRange(2, 4);
+          if (field.setSelectionRange) field.setSelectionRange(2, \(selectionEnd));
           else {
             const range = document.createRange();
             range.selectNodeContents(field.querySelector('b'));
@@ -100,15 +102,16 @@ final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
           window.writes = 0;
           document.addEventListener('input', () => window.writes += 1);
         """)
-        if mode == "session-web" {
+        if monitoredWeb {
+            let end = selectionEnd
             monitorSession { [weak webView] command, respond in
                 // Commands are restricted to fixed fixture mutations.
                 let mutation: String
                 switch command {
                 case "move": mutation = "field.setSelectionRange(field.value.length, field.value.length);"
                 case "recreate":
-                    mutation = "const replacement = field.cloneNode(); field.replaceWith(replacement); replacement.focus(); replacement.setSelectionRange(2, 4);"
-                case "focus": mutation = "alternate.focus(); alternate.setSelectionRange(2, 4);"
+                    mutation = "const replacement = field.cloneNode(); field.replaceWith(replacement); replacement.focus(); replacement.setSelectionRange(2, \(end));"
+                case "focus": mutation = "alternate.focus(); alternate.setSelectionRange(2, \(end));"
                 case "value": mutation = "field.value += '!'; field.setSelectionRange(2, 4);"
                 default: mutation = ""
                 }
@@ -153,10 +156,10 @@ final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
             text.removeFromSuperview()
             self.text = replacement
             window.makeFirstResponder(replacement)
-            replacement.setSelectedRange(NSRange(location: 2, length: 2))
+            replacement.setSelectedRange(NSRange(location: 2, length: selectionEnd - 2))
         case "focus":
             window.makeFirstResponder(alternate)
-            alternate.setSelectedRange(NSRange(location: 2, length: 2))
+            alternate.setSelectedRange(NSRange(location: 2, length: selectionEnd - 2))
         case "value":
             text.string += "!"
             text.setSelectedRange(NSRange(location: 2, length: 2))
