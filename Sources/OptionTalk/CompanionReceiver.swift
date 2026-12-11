@@ -1,8 +1,9 @@
 import AppKit
 import BlaaaCompanionLink
+import Combine
 import Network
 
-@MainActor final class CompanionReceiver {
+@MainActor final class CompanionReceiver: ObservableObject {
     private let allowsInsertion: () -> Bool
     private let expectedPID: pid_t?
     private var listener: NWListener?
@@ -14,7 +15,7 @@ import Network
     private var writeCheck: Task<Void, Never>?
     private var workspaceObservers: [NSObjectProtocol] = []
 
-    private(set) var status = "Off"
+    @Published private(set) var status = "Off"
     private(set) var pairingCode: PairingCode?
     var enabled: Bool { listener != nil }
 

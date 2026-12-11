@@ -4,11 +4,11 @@ Open `iPhone/BlaaaCompanion.xcodeproj` and select the **BlaaaCompanion** scheme.
 
 ## Try the companion
 
-1. In the Mac Blaaa menu, choose **iPhone Companion → Turn receiver on**. Keep the pairing code private and allow Local Network access if macOS prompts.
+1. In the expanded Blaaa panel or the dedicated Mac test window, find **iPhone Companion** and click **Turn receiver on**. The Blaaa menu offers the same control. Keep the pairing code private and allow Local Network access if macOS prompts.
 2. In the iPhone app, enter the code from the Mac and tap **Connect**. Both devices need to be on the same local network. Allow Local Network access on the iPhone.
 3. Tap **Enable microphone and speech** on the iPhone. Pick a dictation language with on-device recognition available. The iPhone offers the preferred system language, Korean, and US English.
 4. Put an empty selection (a caret) in a supported native Mac text field. Try the Blaaa dedicated test field first. Hold the iPhone button, speak, and lift. The Mac snapshots the destination when it receives the release. The iPhone shows whether insertion was verified and retains the latest transcript for **Copy**.
-5. Turn the Mac receiver off when finished. It starts off on each launch, and turning it back on generates a new code. Leaving the iPhone app disconnects it, and the Mac’s current code can be entered again while that receiver stays enabled.
+5. Click **Turn receiver off** in the same section when finished. It starts off on each launch, and turning it back on generates a new code. Leaving the iPhone app disconnects it, and the Mac’s current code can be entered again while that receiver stays enabled.
 
 This MVP requires the Mac’s Blaaa Accessibility permission and a native text control that supports direct selected-text writes and meaningful caret, value, and focus observations. Selected ranges, secure fields, web editors, changes to the destination, or an unconfirmed write lead to copy feedback on the iPhone. If the receipt is lost, check the Mac before pasting a second time. The iPhone clipboard copy is explicit, local-only, and expires after five minutes.
 
@@ -32,6 +32,7 @@ xcodebuild -project iPhone/BlaaaCompanion.xcodeproj -scheme BlaaaCompanion \
   -destination 'generic/platform=iOS Simulator' -derivedDataPath build/iphone/simulator \
   CODE_SIGNING_ALLOWED=NO build
 ./scripts/build.sh --stage
+build/pending/Blaaa.app/Contents/MacOS/OptionTalk --companion-controls-fixture
 ./scripts/test-insertion-fixture.sh companion-insert
 ./scripts/test-insertion-fixture.sh companion-move
 ./scripts/test-insertion-fixture.sh companion-roundtrip

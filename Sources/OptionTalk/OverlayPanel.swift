@@ -8,6 +8,7 @@ final class OverlayPanel: NSPanel {
     private static let chipSize = CGSize(width: 154, height: 42)
     private static let expandedSize = CGSize(width: 306, height: 500)
     private let model: AppModel
+    private let companionControls: CompanionControls
     private let host: NSHostingView<OverlayView>
     private var layoutSize = CGSize.zero
     private var anchor: PanelAnchor?
@@ -17,9 +18,10 @@ final class OverlayPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
-    init(model: AppModel) {
+    init(model: AppModel, companionControls: CompanionControls) {
         self.model = model
-        host = NSHostingView(rootView: OverlayView(model: model, size: Self.chipSize, resetPosition: {}))
+        self.companionControls = companionControls
+        host = NSHostingView(rootView: OverlayView(model: model, companionControls: companionControls, size: Self.chipSize, resetPosition: {}))
         if let data = UserDefaults.standard.data(forKey: Self.positionKey) {
             anchor = try? JSONDecoder().decode(PanelAnchor.self, from: data)
         }
@@ -49,7 +51,8 @@ final class OverlayPanel: NSPanel {
         let size = CGSize(width: min(preferredSize.width, visible.width), height: min(preferredSize.height, visible.height))
         if layoutSize != size {
             layoutSize = size
-            host.rootView = OverlayView(model: model, size: size, resetPosition: { [weak self] in self?.resetPosition() })
+            host.rootView = OverlayView(model: model, companionControls: companionControls, size: size,
+                                        resetPosition: { [weak self] in self?.resetPosition() })
         }
         let position = (preferredScreen == nil ? nil : anchor) ?? PanelAnchor(
             display: screen.panelDisplayID,
