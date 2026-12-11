@@ -73,7 +73,12 @@ private struct CompanionView: View {
         .overlay {
             if scenePhase != .active { Color(uiColor: .systemBackground).ignoresSafeArea() }
         }
-        .onChange(of: scenePhase, initial: true) { _, phase in model.setForeground(phase == .active) }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            model.setForeground(phase == .active, enteringBackground: phase == .background)
+        }
+        .onChange(of: model.connection) { _, connection in
+            if connection == .connected { code = "" }
+        }
         .onChange(of: model.feedback) { _, feedback in
             if scenePhase == .active, !feedback.isEmpty {
                 UIAccessibility.post(notification: .announcement, argument: feedback)
@@ -123,7 +128,6 @@ private struct CompanionView: View {
                     .accessibilityLabel("Mac pairing code")
                 Button("Connect") {
                     guard let pairing = PairingCode(code) else { return }
-                    code = ""
                     model.connect(pairing)
                 }
                 .buttonStyle(.borderedProminent)

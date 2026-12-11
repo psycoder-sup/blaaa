@@ -35,7 +35,7 @@ import Foundation
         link.onMessage = { [weak self] in self?.receive($0) }
     }
 
-    func setForeground(_ active: Bool) {
+    func setForeground(_ active: Bool, enteringBackground: Bool) {
         foreground = active
         guard !active else { hasPermissions = PhoneSpeech.hasPermission; return }
         if phase == .sending {
@@ -43,7 +43,7 @@ import Foundation
         } else if phase != .idle {
             cancel(reason: "Dictation cancelled when Blaaa left the foreground.")
         }
-        if connection != .off { link.disconnect() }
+        if enteringBackground, connection != .off { link.disconnect() }
     }
 
     func connect(_ code: PairingCode) {
