@@ -6,9 +6,24 @@ struct OverlayView: View {
     @ObservedObject var model: AppModel
     let size: CGSize
     let resetPosition: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showPermissionDiagnostic = false
+    private static let recordingGrowth: [CGFloat] = [1.5, 4.5, 7, 3.5, 2]
+
+    private var recordingColors: (ring: Color, dots: Color) {
+        if colorScheme == .dark {
+            return (
+                Color(red: 1, green: 100.0 / 255, blue: 110.0 / 255),
+                Color(red: 1, green: 179.0 / 255, blue: 184.0 / 255)
+            )
+        }
+        return (
+            Color(red: 209.0 / 255, green: 41.0 / 255, blue: 68.0 / 255),
+            Color(red: 173.0 / 255, green: 32.0 / 255, blue: 56.0 / 255)
+        )
+    }
 
     private var chipState: String {
         if model.recording { return "듣는 중" }
@@ -31,7 +46,6 @@ struct OverlayView: View {
         if reduceTransparency {
             chipContent
                 .background(Color(nsColor: .windowBackgroundColor), in: Capsule())
-                .overlay { Capsule().strokeBorder(.primary.opacity(0.16)).allowsHitTesting(false) }
         } else {
             chipContent
                 // Keep the foreground legible when the window behind the glass has the opposite appearance.
@@ -43,6 +57,14 @@ struct OverlayView: View {
     private var chip: some View {
         chipSurface
             .overlay {
+                if model.recording {
+                    Capsule(style: .circular)
+                        .strokeBorder(recordingColors.ring, lineWidth: 1.5)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .overlay {
                 PanelDragRegion(value: chipState) {
                     model.expanded = true
                 }
@@ -51,16 +73,21 @@ struct OverlayView: View {
 
     private var chipContent: some View {
         let level = model.recording && !reduceMotion ? CGFloat(model.inputLevel) / 12 : 0
-        return HStack(spacing: 0) {
-            ForEach(0..<5) { index in
-                let gain = 5.5 - CGFloat(abs(index - 2)) * 1.75
-                let diameter = 4.5 + level * gain
-                Circle()
-                    .frame(width: diameter, height: diameter)
+        let dots = HStack(spacing: 0) {
+            ForEach(Self.recordingGrowth.indices, id: \.self) { index in
+                let height = 4.5 + level * Self.recordingGrowth[index]
+                Capsule(style: .circular)
+                    .frame(width: 4.5, height: height)
                     .frame(width: 11, height: 12)
             }
         }
-        .foregroundStyle(.primary)
+        return Group {
+            if model.recording {
+                dots.foregroundStyle(recordingColors.dots)
+            } else {
+                dots.foregroundStyle(.primary)
+            }
+        }
         .frame(width: size.width, height: size.height)
         .animation(reduceMotion || !model.recording ? nil : .easeOut(duration: 0.12), value: level)
         .accessibilityHidden(true)
