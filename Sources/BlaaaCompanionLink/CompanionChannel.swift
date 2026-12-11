@@ -40,16 +40,24 @@ import Network
         connection.start(queue: .main)
     }
 
-    @discardableResult public func send(_ message: CompanionMessage) -> Bool {
+    @discardableResult public func send(_ message: CompanionMessage, thenClose: Bool = false) -> Bool {
         guard ready, let payload = try? JSONEncoder().encode(message),
               payload.count <= CompanionProtocol.maxFrameBytes else { return false }
         let size = UInt32(payload.count).bigEndian
         var frame = withUnsafeBytes(of: size) { Data($0) }
         frame.append(payload)
         connection.send(content: frame, completion: .contentProcessed { [weak self] error in
-            MainActor.assumeIsolated { if error != nil { self?.close() } }
+            MainActor.assumeIsolated { if thenClose || error != nil { self?.close() } }
         })
         return true
+    }
+
+    public func close(after delay: Duration) {
+        timeout?.cancel()
+        timeout = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            if !Task.isCancelled { self?.close() }
+        }
     }
 
     public func close() {

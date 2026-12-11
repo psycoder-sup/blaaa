@@ -4,6 +4,7 @@ struct CompanionControls: View {
     @ObservedObject var receiver: CompanionReceiver
     let toggle: () -> Void
     let showCode: () -> Void
+    let forget: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -24,6 +25,18 @@ struct CompanionControls: View {
                 }
             }
             .controlSize(.small)
+            if !receiver.rememberStatus.isEmpty || receiver.canForget {
+                HStack(spacing: 6) {
+                    Text(receiver.rememberStatus)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if receiver.canForget {
+                        Button("Forget Device", role: .destructive, action: forget)
+                            .accessibilityIdentifier("BlaaaCompanionForget")
+                    }
+                }
+                .controlSize(.small)
+            }
         }
         .padding(8)
         .frame(maxWidth: .infinity, alignment: .leading)

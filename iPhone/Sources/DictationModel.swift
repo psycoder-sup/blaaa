@@ -10,6 +10,9 @@ import Foundation
     }
 
     @Published private(set) var connection = PhoneLink.Status.off
+    @Published private(set) var rememberedMac: String?
+    @Published private(set) var rememberStorageUnavailable = false
+    @Published private(set) var connectionNotice = ""
     @Published private(set) var phase = Phase.idle
     @Published private(set) var feedback = ""
     @Published private(set) var transcript = ""
@@ -32,26 +35,42 @@ import Foundation
             if self.phase == .sending { self.finish("Mac insertion couldn’t be confirmed. Copy the text if needed.") }
             if self.phase == .finalizing, self.transcriptIsCurrent { self.deliverWhenReady() }
         }
+        link.onRememberedChange = { [weak self] in
+            guard let self else { return }
+            self.rememberedMac = self.link.remembered?.macName
+            self.rememberStorageUnavailable = self.link.storageUnavailable
+        }
+        link.onNotice = { [weak self] in self?.connectionNotice = $0 }
         link.onMessage = { [weak self] in self?.receive($0) }
     }
 
     func setForeground(_ active: Bool, enteringBackground: Bool) {
         foreground = active
-        guard !active else { hasPermissions = PhoneSpeech.hasPermission; return }
+        if active { hasPermissions = PhoneSpeech.hasPermission }
+        defer { link.setForeground(active, enteringBackground: enteringBackground) }
+        guard !active else { return }
         if phase == .sending {
             finish("Mac insertion couldn’t be confirmed. Copy the text if needed.")
         } else if phase != .idle {
             cancel(reason: "Dictation cancelled when Blaaa left the foreground.")
         }
-        if enteringBackground, connection != .off { link.disconnect() }
     }
 
-    func connect(_ code: PairingCode) {
+    func connect(_ code: PairingCode, remember: Bool) {
         guard foreground, phase == .idle else { return }
-        link.connect(using: code)
+        connectionNotice = ""
+        link.connect(using: code, remember: remember)
+    }
+
+    func reconnect() {
+        guard foreground, phase == .idle else { return }
+        connectionNotice = ""
+        link.reconnect()
     }
 
     func disconnect() { link.disconnect() }
+
+    func forgetDevice() { link.forget() }
 
     func enablePermissions() {
         guard foreground, !requestingPermissions else { return }
