@@ -17,7 +17,7 @@ if [[ "$mode" == companion-* ]]; then
     [[ -x "$tester" ]] || { print -u2 "Stage Blaaa with ./scripts/build.sh --stage, or set OPTIONTALK_FIXTURE_BINARY."; exit 1; }
     scenario="${mode#companion-}"
     case "$scenario" in
-        insert|move|roundtrip|focus|recreate) mode=companion-native ;;
+        native|move|roundtrip|focus|recreate) mode=companion-native ;;
         secure) mode=companion-secure ;;
         web|web-move|web-focus|web-recreate) mode=companion-web ;;
         web-secure) mode=companion-web-secure ;;

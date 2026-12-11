@@ -4,23 +4,23 @@ import Combine
 import Network
 
 @MainActor final class CompanionReceiver: ObservableObject {
-    private let allowsInsertion: () -> Bool
-    private let expectedPID: pid_t?
+    private let allowsInsertion: @MainActor () -> Bool
+    private let captureCaret: @MainActor () -> CompanionTestEditor.Caret?
     private var listener: NWListener?
     private var candidates: [UUID: CompanionChannel] = [:]
     private var peer: CompanionChannel?
     private var gate = ReleaseGate()
-    private var target: InsertionTarget?
+    private var target: CompanionTestEditor.Caret?
     private var expiration: Task<Void, Never>?
-    private var writeCheck: Task<Void, Never>?
     private var workspaceObservers: [NSObjectProtocol] = []
 
     @Published private(set) var status = "Off"
     private(set) var pairingCode: PairingCode?
     var enabled: Bool { listener != nil }
 
-    init(expectedPID: pid_t? = nil, allowsInsertion: @escaping () -> Bool) {
-        self.expectedPID = expectedPID
+    init(captureCaret: @escaping @MainActor () -> CompanionTestEditor.Caret? = { nil },
+         allowsInsertion: @escaping @MainActor () -> Bool) {
+        self.captureCaret = captureCaret
         self.allowsInsertion = allowsInsertion
     }
 
@@ -105,8 +105,6 @@ import Network
             guard self.peer === channel else { return }
             self.peer = nil
             self.invalidateCaret()
-            self.writeCheck?.cancel()
-            self.writeCheck = nil
             self.status = self.enabled ? "Ready to pair" : "Off"
         }
         channel.onMessage = { [weak self, weak channel] message in
@@ -121,10 +119,9 @@ import Network
         case .stop(let id):
             guard gate.stop(id) else { return }
             invalidateCaret()
-            if allowsInsertion(), writeCheck == nil {
-                target = try? InsertionTarget(expectedPID: expectedPID, requireCaretObservation: true)
-            }
+            if allowsInsertion() { target = captureCaret() }
             channel.send(.released(id, target != nil))
+            guard target != nil else { return }
             expiration = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(12))
                 if !Task.isCancelled { self?.invalidateCaret() }
@@ -137,22 +134,8 @@ import Network
             expiration = nil
             let destination = target
             target = nil
-            defer { destination?.stopObserving() }
-            guard allowsInsertion(), CompanionProtocol.canInsert(text),
-                  let verify = destination?.writeCompanionText(text) else {
-                channel.send(.receipt(id, .unsafe))
-                return
-            }
-            if verify() {
-                channel.send(.receipt(id, .inserted))
-                return
-            }
-            writeCheck = Task { [weak self, weak channel] in
-                try? await Task.sleep(for: .milliseconds(180))
-                guard !Task.isCancelled else { return }
-                self?.writeCheck = nil
-                channel?.send(.receipt(id, verify() ? .inserted : .unconfirmed))
-            }
+            let inserted = allowsInsertion() && destination?.insert(text) == true
+            channel.send(.receipt(id, inserted ? .inserted : .unsafe))
         case .ready, .receipt, .released:
             channel.close()
         }
@@ -161,7 +144,6 @@ import Network
     func invalidateCaret() {
         expiration?.cancel()
         expiration = nil
-        target?.stopObserving()
         target = nil
     }
 }

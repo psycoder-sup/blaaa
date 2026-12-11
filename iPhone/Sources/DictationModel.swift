@@ -133,7 +133,7 @@ import Foundation
             guard phase == .sending, release?.id == id else { return }
             switch result {
             case .inserted: finish("Inserted on Mac.")
-            case .unsafe: finish("The Mac caret changed or became unsafe. Copy the text below.")
+            case .unsafe: finish("The Blaaa test caret changed or became unavailable. Copy the text below.")
             case .unconfirmed: finish("Mac insertion couldn’t be confirmed. Copy the text if needed.")
             }
         default:
@@ -149,7 +149,7 @@ import Foundation
         }
         guard let accepted = release.accepted else { return }
         guard accepted else {
-            finish("The Mac couldn’t capture a safe caret. Copy the text below.")
+            finish("Auto-insert needs an active caret in the Blaaa test field. Copy the text below.")
             return
         }
         guard link.send(.final(release.id, transcript)) else {

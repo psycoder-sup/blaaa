@@ -81,8 +81,10 @@ final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     }
 
     func show(_ responder: NSResponder) {
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        if !mode.hasPrefix("companion-") {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
         window.makeFirstResponder(responder)
     }
 
@@ -188,8 +190,8 @@ final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     }
 }
 let app = NSApplication.shared
-app.setActivationPolicy(.regular)
 let fixture = Fixture()
+app.setActivationPolicy(fixture.mode.hasPrefix("companion-") ? .prohibited : .regular)
 app.delegate = fixture
 app.run()
 withExtendedLifetime(fixture) {}

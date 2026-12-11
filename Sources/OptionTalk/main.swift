@@ -8,10 +8,13 @@ import BlaaaCompanionLink
     let model = AppModel()
     var panel: OverlayPanel!
     var testWindow: NSWindow?
-    private(set) weak var testEditor: NSTextView?
+    private(set) weak var testEditor: CompanionTestEditor?
     var statusItem: NSStatusItem!
     var resizeSubscription: AnyCancellable?
-    private(set) lazy var companion = CompanionReceiver { [weak self] in self?.model.busy == false }
+    private(set) lazy var companion = CompanionReceiver(
+        captureCaret: { [weak self] in self?.testEditor?.captureCompanionCaret() },
+        allowsInsertion: { [weak self] in self?.model.busy == false }
+    )
     private var companionSubscription: AnyCancellable?
     private let companionToggle = NSMenuItem()
     private let companionPair = NSMenuItem()
@@ -171,7 +174,7 @@ import BlaaaCompanionLink
             window.contentMinSize = NSSize(width: 395, height: 300)
             let scroll = NSScrollView(frame: NSRect(x: 20, y: 20, width: 520, height: 260)); scroll.autoresizingMask = [.width, .height]; scroll.hasVerticalScroller = true
             scroll.frame.size.height = 215
-            let text = NSTextView(frame: scroll.bounds); text.isRichText = false; text.font = .systemFont(ofSize: 18)
+            let text = CompanionTestEditor(frame: scroll.bounds); text.isRichText = false; text.font = .systemFont(ofSize: 18)
             text.string = "설정에서 선택한 Option을 길게 누르고 말해 보세요. 기본은 왼쪽 Option입니다.\n"; text.setAccessibilityIdentifier("OptionTalkDedicatedTestField")
             text.setSelectedRange(NSRange(location: text.string.utf16.count, length: 0))
             testEditor = text
