@@ -22,6 +22,8 @@ final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     private var alternate: SessionTextView?
     private let baseline = "ab😀cd"
     private var lastCommand = "ready"
+    private var monitoredWeb: Bool { mode == "session-web" || mode.hasPrefix("companion-web") }
+    private var selectionEnd: Int { mode.hasPrefix("companion-") ? 2 : 4 }
     func applicationDidFinishLaunching(_ notification: Notification) {
         let main = NSMenu()
         let editItem = NSMenuItem()
@@ -34,31 +36,39 @@ final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
                           styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "OptionTalk AX Fixture"
         window.center()
-        if mode.hasPrefix("web") || mode == "session-web" {
+        if mode.hasPrefix("web") || monitoredWeb {
             let web = WKWebView(frame: window.contentView!.bounds)
             web.navigationDelegate = self
             window.contentView = web
-            let field = mode == "web-secure" ? "<input id='field' type='password' value='ab😀cd'>" :
+            let field = ["web-secure", "companion-web-secure"].contains(mode) ? "<input id='field' type='password' value='ab😀cd'>" :
                 mode == "web-area" ? "<textarea id='field'>ab😀cd</textarea>" :
                 mode == "web-rich" ? "<div id='field' contenteditable='true'>ab<b>😀</b>cd</div>" :
                 "<input id='field' value='ab😀cd'>"
-            let alternate = mode == "session-web" ? "<input id='alternate' value='ab😀cd'>" : ""
+            let alternate = monitoredWeb ? "<input id='alternate' value='ab😀cd'>" : ""
             web.loadHTMLString("<meta charset='utf-8'>" + field + alternate, baseURL: nil)
             show(web)
-        } else if mode == "session-native" {
+        } else if mode == "session-native" || mode == "companion-native" {
             let content = window.contentView!
             let text = SessionTextView(frame: NSRect(x: 20, y: 100, width: 440, height: 75))
             let alternate = SessionTextView(frame: NSRect(x: 20, y: 10, width: 440, height: 75))
             for field in [text, alternate] {
                 field.isRichText = false
                 field.string = baseline
-                field.setSelectedRange(NSRange(location: 2, length: 2))
+                field.setSelectedRange(NSRange(location: 2, length: mode == "session-native" ? 2 : 0))
                 content.addSubview(field)
             }
             self.text = text
             self.alternate = alternate
             show(text)
             monitorSession { [weak self] command, respond in self?.updateNative(command, respond: respond) }
+        } else if mode == "companion-secure" {
+            let field = NSSecureTextField(frame: NSRect(x: 20, y: 120, width: 440, height: 30))
+            field.stringValue = baseline
+            window.contentView?.addSubview(field)
+            show(field)
+            monitorSession { [weak field] _, respond in
+                respond(field?.stringValue == "ab😀cd" ? "unchanged" : "modified")
+            }
         } else {
             let text = mode == "noop" ? UnresponsiveTextView(frame: window.contentView!.bounds) :
                 NSTextView(frame: window.contentView!.bounds)
@@ -71,8 +81,10 @@ final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     }
 
     func show(_ responder: NSResponder) {
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        if !mode.hasPrefix("companion-") {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
         window.makeFirstResponder(responder)
     }
 
@@ -81,7 +93,7 @@ final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         webView.evaluateJavaScript("""
           const field = document.getElementById('field');
           field.focus();
-          if (field.setSelectionRange) field.setSelectionRange(2, 4);
+          if (field.setSelectionRange) field.setSelectionRange(2, \(selectionEnd));
           else {
             const range = document.createRange();
             range.selectNodeContents(field.querySelector('b'));
@@ -92,15 +104,16 @@ final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
           window.writes = 0;
           document.addEventListener('input', () => window.writes += 1);
         """)
-        if mode == "session-web" {
+        if monitoredWeb {
+            let end = selectionEnd
             monitorSession { [weak webView] command, respond in
                 // Commands are restricted to fixed fixture mutations.
                 let mutation: String
                 switch command {
                 case "move": mutation = "field.setSelectionRange(field.value.length, field.value.length);"
                 case "recreate":
-                    mutation = "const replacement = field.cloneNode(); field.replaceWith(replacement); replacement.focus(); replacement.setSelectionRange(2, 4);"
-                case "focus": mutation = "alternate.focus(); alternate.setSelectionRange(2, 4);"
+                    mutation = "const replacement = field.cloneNode(); field.replaceWith(replacement); replacement.focus(); replacement.setSelectionRange(2, \(end));"
+                case "focus": mutation = "alternate.focus(); alternate.setSelectionRange(2, \(end));"
                 case "value": mutation = "field.value += '!'; field.setSelectionRange(2, 4);"
                 default: mutation = ""
                 }
@@ -136,6 +149,7 @@ final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         guard let text, let alternate else { return }
         switch command {
         case "move": text.setSelectedRange(NSRange(location: text.string.utf16.count, length: 0))
+        case "return-caret": text.setSelectedRange(NSRange(location: 2, length: 0))
         case "recreate":
             let replacement = SessionTextView(frame: text.frame)
             replacement.isRichText = false
@@ -144,10 +158,10 @@ final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
             text.removeFromSuperview()
             self.text = replacement
             window.makeFirstResponder(replacement)
-            replacement.setSelectedRange(NSRange(location: 2, length: 2))
+            replacement.setSelectedRange(NSRange(location: 2, length: selectionEnd - 2))
         case "focus":
             window.makeFirstResponder(alternate)
-            alternate.setSelectedRange(NSRange(location: 2, length: 2))
+            alternate.setSelectedRange(NSRange(location: 2, length: selectionEnd - 2))
         case "value":
             text.string += "!"
             text.setSelectedRange(NSRange(location: 2, length: 2))
@@ -176,8 +190,8 @@ final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     }
 }
 let app = NSApplication.shared
-app.setActivationPolicy(.regular)
 let fixture = Fixture()
+app.setActivationPolicy(fixture.mode.hasPrefix("companion-") ? .prohibited : .regular)
 app.delegate = fixture
 app.run()
 withExtendedLifetime(fixture) {}

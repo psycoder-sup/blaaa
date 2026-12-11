@@ -4,6 +4,7 @@ import SwiftUI
 
 struct OverlayView: View {
     @ObservedObject var model: AppModel
+    let companionControls: CompanionControls
     let size: CGSize
     let resetPosition: () -> Void
     @State private var showPermissionDiagnostic = false
@@ -65,6 +66,7 @@ struct OverlayView: View {
             HoldToTalkButton { model.holdButton($0) }
                 .frame(height: 34)
                 .help("누르고 있는 동안 녹음합니다. 놓는 순간의 입력 커서를 사용합니다.")
+            companionControls
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     status(model.status)

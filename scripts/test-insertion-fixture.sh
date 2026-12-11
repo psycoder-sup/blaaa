@@ -12,6 +12,22 @@ mode="${1:-native}"
 route="${2:-direct}"
 report="$PWD/build/insertion-fixture-dom-$$.txt"
 app_binary="$(./scripts/build.sh --app-path)/Contents/MacOS/OptionTalk"
+if [[ "$mode" == companion-* ]]; then
+    tester="${OPTIONTALK_FIXTURE_BINARY:-$PWD/build/pending/Blaaa.app/Contents/MacOS/OptionTalk}"
+    [[ -x "$tester" ]] || { print -u2 "Stage Blaaa with ./scripts/build.sh --stage, or set OPTIONTALK_FIXTURE_BINARY."; exit 1; }
+    scenario="${mode#companion-}"
+    case "$scenario" in
+        native|move|roundtrip|focus|recreate) mode=companion-native ;;
+        secure) mode=companion-secure ;;
+        web|web-move|web-focus|web-recreate) mode=companion-web ;;
+        web-secure) mode=companion-web-secure ;;
+        *) print -u2 "Unknown companion fixture: $scenario"; exit 1 ;;
+    esac
+    "$fixture/Contents/MacOS/OptionTalkAXFixture" "$mode" "$report" &
+    fixture_pid=$!
+    "$tester" --companion-fixture "$fixture_pid" "$report" "$scenario"
+    exit
+fi
 "$fixture/Contents/MacOS/OptionTalkAXFixture" "$mode" "$report" &
 fixture_pid=$!
 sleep 1

@@ -2,13 +2,23 @@ import AppKit
 import SwiftUI
 import Combine
 import OptionTalkCore
+import BlaaaCompanionLink
 
-@MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
+@MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let model = AppModel()
     var panel: OverlayPanel!
     var testWindow: NSWindow?
+    private(set) weak var testEditor: CompanionTestEditor?
     var statusItem: NSStatusItem!
     var resizeSubscription: AnyCancellable?
+    private(set) lazy var companion = CompanionReceiver(
+        captureCaret: { [weak self] in self?.testEditor?.captureCompanionCaret() },
+        allowsInsertion: { [weak self] in self?.model.busy == false }
+    )
+    private var companionSubscription: AnyCancellable?
+    private let companionToggle = NSMenuItem()
+    private let companionPair = NSMenuItem()
+    private let companionStatus = NSMenuItem()
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         let arguments = CommandLine.arguments
@@ -29,12 +39,17 @@ import OptionTalkCore
             Task { exit(await SessionFixtureCheck.run(pid: pid, report: report, scenario: arguments[4], web: arguments[5] == "web") ? 0 : 1) }
             return
         }
+        if arguments.count == 5, arguments[1] == "--companion-fixture", let pid = pid_t(arguments[2]) {
+            let report = URL(fileURLWithPath: arguments[3])
+            Task { exit(await CompanionFixtureCheck.run(pid: pid, report: report, scenario: arguments[4]) ? 0 : 1) }
+            return
+        }
         if let index = arguments.firstIndex(of: "--speech-fixture"), arguments.count > index + 1 {
             let url = URL(fileURLWithPath: arguments[index + 1])
             Task { await model.runAudioFixture(url); NSApp.terminate(nil) }
             return
         }
-        panel = OverlayPanel(model: model)
+        panel = OverlayPanel(model: model, companionControls: companionControls(inTestWindow: false))
         resizeSubscription = model.$expanded.removeDuplicates().sink { [weak self] _ in
             DispatchQueue.main.async { self?.panel.fitOnScreen() }
         }
@@ -46,10 +61,29 @@ import OptionTalkCore
         menu.addItem(withTitle: "패널 펼치기", action: #selector(expandPanel), keyEquivalent: "")
         menu.addItem(withTitle: "패널 위치 초기화", action: #selector(resetPanelPosition), keyEquivalent: "")
         menu.addItem(withTitle: "전용 테스트 필드", action: #selector(showTest), keyEquivalent: "")
+        let phone = NSMenuItem(title: "iPhone Companion", action: nil, keyEquivalent: "")
+        let phoneMenu = NSMenu(title: phone.title)
+        phoneMenu.delegate = self
+        companionToggle.action = #selector(toggleCompanion)
+        companionPair.title = "Show pairing code"
+        companionPair.action = #selector(showCompanionCode)
+        for item in [companionStatus, companionToggle, companionPair] {
+            item.target = self
+            phoneMenu.addItem(item)
+        }
+        phone.submenu = phoneMenu
+        menu.addItem(phone)
         menu.addItem(.separator()); menu.addItem(withTitle: "Blaaa 종료", action: #selector(quit), keyEquivalent: "q")
         for item in menu.items { item.target = self }; statusItem.menu = menu
         model.showTestField = { [weak self] in self?.showTest() }
+        if CommandLine.arguments.contains("--companion-controls-fixture") {
+            Task { exit(await CompanionControlsFixtureCheck.run(self) ? 0 : 1) }
+            return
+        }
         model.launch()
+        companionSubscription = model.$busy.removeDuplicates().sink { [weak self] busy in
+            if busy { self?.companion.invalidateCaret() }
+        }
         if CommandLine.arguments.contains("--test-field") || CommandLine.arguments.contains("--button-check") { showTest() }
     }
     @objc func showPanel() {
@@ -68,26 +102,97 @@ import OptionTalkCore
         panel?.fitOnScreen()
     }
     @objc func quit() { NSApp.terminate(nil) }
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        companionStatus.title = companion.status
+        companionPair.isHidden = companion.pairingCode == nil
+        companionToggle.title = companion.enabled ? "Turn receiver off" : "Turn receiver on"
+    }
+    private func companionControls(inTestWindow: Bool) -> CompanionControls {
+        CompanionControls(receiver: companion,
+                          toggle: { [weak self] in self?.toggleReceiver(inTestWindow: inTestWindow) },
+                          showCode: { [weak self] in self?.presentPairingCode(inTestWindow: inTestWindow) })
+    }
+
+    @objc private func toggleCompanion() { toggleReceiver(inTestWindow: false) }
+    @objc private func showCompanionCode() { presentPairingCode(inTestWindow: false) }
+
+    private func toggleReceiver(inTestWindow: Bool) {
+        if companion.enabled {
+            companion.stop()
+            if inTestWindow { restoreTestCaret() }
+        } else {
+            do {
+                let fixture = CommandLine.arguments.contains("--companion-controls-fixture")
+                try companion.start(code: PairingEnrollment.current.generate(), advertise: !fixture)
+                presentPairingCode(inTestWindow: inTestWindow)
+            } catch {
+                let alert = NSAlert()
+                alert.messageText = "Couldn’t start the iPhone receiver"
+                alert.informativeText = "Try again and check Local Network access for Blaaa."
+                presentCompanionAlert(alert, inTestWindow: inTestWindow)
+            }
+        }
+    }
+    private func presentPairingCode(inTestWindow: Bool) {
+        guard let code = companion.pairingCode else { return }
+        let alert = NSAlert()
+        alert.messageText = "Pair Blaaa on iPhone"
+        alert.informativeText = PairingEnrollment.current.usesLocalPIN
+            ? "Enter this four-digit code in the provisioned Blaaa test app on your iPhone. Turning the receiver off revokes this code."
+            : "Enter this code in Blaaa on an iPhone on the same local network. Turning the receiver off revokes this code."
+        let label = NSTextField(labelWithString: code.display)
+        label.font = .monospacedSystemFont(ofSize: 14, weight: .semibold)
+        label.sizeToFit()
+        alert.accessoryView = label
+        let done = alert.addButton(withTitle: "Done")
+        done.setAccessibilityIdentifier("BlaaaPairingDone")
+        presentCompanionAlert(alert, inTestWindow: inTestWindow)
+    }
+
+    private func presentCompanionAlert(_ alert: NSAlert, inTestWindow: Bool) {
+        if let window = testWindow, inTestWindow || window.isKeyWindow {
+            guard window.attachedSheet == nil else { return }
+            let selection = testEditor?.selectedRange()
+            alert.beginSheetModal(for: window) { [weak self] _ in
+                self?.restoreTestCaret(selection: selection)
+            }
+        } else {
+            alert.runModal()
+        }
+    }
+
+    private func restoreTestCaret(selection: NSRange? = nil) {
+        guard let window = testWindow, window.isVisible, let editor = testEditor else { return }
+        window.makeFirstResponder(editor)
+        if let selection { editor.setSelectedRange(selection) }
+    }
     @objc func showTest() {
         model.cancel("테스트 필드를 열었습니다.")
         if testWindow == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 300), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 374), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
             window.title = "Blaaa 전용 테스트 필드"; window.isReleasedWhenClosed = false
+            window.contentMinSize = NSSize(width: 395, height: 300)
             let scroll = NSScrollView(frame: NSRect(x: 20, y: 20, width: 520, height: 260)); scroll.autoresizingMask = [.width, .height]; scroll.hasVerticalScroller = true
             scroll.frame.size.height = 215
-            let text = NSTextView(frame: scroll.bounds); text.isRichText = false; text.font = .systemFont(ofSize: 18)
+            let text = CompanionTestEditor(frame: scroll.bounds); text.isRichText = false; text.font = .systemFont(ofSize: 18)
             text.string = "설정에서 선택한 Option을 길게 누르고 말해 보세요. 기본은 왼쪽 Option입니다.\n"; text.setAccessibilityIdentifier("OptionTalkDedicatedTestField")
+            text.setSelectedRange(NSRange(location: text.string.utf16.count, length: 0))
+            testEditor = text
             scroll.documentView = text; window.contentView?.addSubview(scroll); window.center(); testWindow = window
             let check = NSButton(title: "앱의 실제 AX 입력 경로 검사 · 녹음 없음", target: self, action: #selector(checkDedicatedTarget))
             check.frame = NSRect(x: 20, y: 250, width: 520, height: 30); check.autoresizingMask = [.width, .minYMargin]
             window.contentView?.addSubview(check)
+            let phone = NSHostingView(rootView: companionControls(inTestWindow: true))
+            phone.sizingOptions = []
+            phone.frame = NSRect(x: 20, y: 284, width: 520, height: 72)
+            phone.autoresizingMask = [.width, .minYMargin]
+            window.contentView?.addSubview(phone)
         }
         NSApp.activate(ignoringOtherApps: true); testWindow?.makeKeyAndOrderFront(nil)
-        if let scroll = testWindow?.contentView?.subviews.first as? NSScrollView { testWindow?.makeFirstResponder(scroll.documentView) }
+        restoreTestCaret()
     }
     @objc func checkDedicatedTarget() {
-        guard let window = testWindow, let scroll = window.contentView?.subviews.first as? NSScrollView,
-              let field = scroll.documentView as? NSTextView else { return }
+        guard let window = testWindow, let field = testEditor else { return }
         model.cancel("전용 AX 검사 시작")
         NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil); window.makeFirstResponder(field)
         field.setSelectedRange(NSRange(location: field.string.utf16.count, length: 0))
@@ -110,7 +215,10 @@ import OptionTalkCore
             }
         }
     }
-    func applicationWillTerminate(_ notification: Notification) { model.shutdown() }
+    func applicationWillTerminate(_ notification: Notification) {
+        companion.stop()
+        model.shutdown()
+    }
 }
 
 MainActor.assumeIsolated {
