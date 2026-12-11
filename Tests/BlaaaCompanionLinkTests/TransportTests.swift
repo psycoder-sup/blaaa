@@ -67,7 +67,7 @@ final class TransportTests: XCTestCase {
                 var gate = ReleaseGate()
                 channel.onMessage = { [weak channel] in
                     switch $0 {
-                    case .stop(1):
+                    case .stop(1, nil):
                         XCTAssertTrue(gate.stop(1))
                         channel?.send(.released(1, true))
                     case .final(1, let text):

@@ -19,6 +19,8 @@ import Network
     private var disconnectedInSession = false
     private var revokingID: UUID?
     private var nextRelease: UInt64 = 0
+    private enum ReleasePhase { case awaiting, offered, sent }
+    private var release: (id: UInt64, phase: ReleasePhase)?
 
     public private(set) var status = Status.off {
         didSet { onStatus?(status) }
@@ -101,11 +103,25 @@ import Network
     public func markRelease() -> UInt64? {
         guard foreground, status == .connected, let channel else { return nil }
         nextRelease += 1
-        return channel.send(.stop(nextRelease)) ? nextRelease : nil
+        release = nil
+        guard channel.send(.stop(nextRelease, compatibilityPaste: true)) else { return nil }
+        release = (nextRelease, .awaiting)
+        return nextRelease
     }
 
     @discardableResult public func send(_ message: CompanionMessage) -> Bool {
-        foreground && status == .connected && channel?.send(message) == true
+        guard foreground, status == .connected, let channel, let release else { return false }
+        switch message {
+        case .final(let id, let text) where id == release.id && release.phase == .offered:
+            guard CompanionProtocol.canInsert(text), channel.send(message) else { return false }
+            self.release = (id, .sent)
+            return true
+        case .cancel(let id) where id == release.id && release.phase != .sent:
+            self.release = nil
+            return channel.send(message)
+        default:
+            return false
+        }
     }
 
     private var canConnect: Bool { status == .off || status == .unavailable }
@@ -130,6 +146,7 @@ import Network
     private func clearConnection(as newStatus: Status = .off) {
         finishAttempt()
         revokingID = nil
+        release = nil
         let previous = channel
         channel = nil
         previous?.close()
@@ -187,8 +204,13 @@ import Network
         case .rememberUnavailable where status == .remembering:
             onNotice?("The Mac couldn’t save this iPhone. This connection is temporary.")
             connected()
-        case .released where status == .connected,
-             .receipt where status == .connected:
+        case .released(let id, let accepted) where status == .connected:
+            guard release?.id == id, release?.phase == .awaiting else { return }
+            release = accepted ? (id, .offered) : nil
+            onMessage?(message)
+        case .receipt(let id, _) where status == .connected:
+            guard release?.id == id, release?.phase == .sent else { return }
+            release = nil
             onMessage?(message)
         case .revoke(let id) where status == .forgetting && revokingID == id && !storageUnavailable:
             acknowledgeRevocation(id, over: channel)
@@ -222,7 +244,6 @@ import Network
 
     private func connected() {
         finishAttempt()
-        nextRelease = 0
         status = .connected
     }
 

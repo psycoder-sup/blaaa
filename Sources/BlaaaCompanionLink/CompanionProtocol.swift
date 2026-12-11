@@ -15,7 +15,7 @@ public enum CompanionProtocol {
 }
 
 public enum Delivery: String, Codable, Equatable {
-    case inserted, unsafe, unconfirmed
+    case inserted, copiedToMacClipboard, unsafe, unconfirmed
 }
 
 public enum CompanionMessage: Codable, Equatable {
@@ -25,7 +25,8 @@ public enum CompanionMessage: Codable, Equatable {
     case rememberUnavailable
     case revoke(UUID)
     case revoked(UUID)
-    case stop(UInt64)
+    // Old peers ignore this optional key and continue their insertion-only handshake.
+    case stop(UInt64, compatibilityPaste: Bool? = nil)
     case released(UInt64, Bool)
     case cancel(UInt64)
     case final(UInt64, String)
