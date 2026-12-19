@@ -10,7 +10,6 @@ import BlaaaCompanionLink
     var testWindow: NSWindow?
     private(set) weak var testEditor: CompanionTestEditor?
     var statusItem: NSStatusItem!
-    var resizeSubscription: AnyCancellable?
     private(set) lazy var companion = CompanionReceiver(
         captureCaret: { [weak self] in self?.testEditor?.captureCompanionCaret() },
         allowsInsertion: { [weak self] in self?.model.busy == false }
@@ -34,6 +33,12 @@ import BlaaaCompanionLink
             Task { exit(await InsertionFixtureCheck.run(pid: pid, mode: arguments[3]) ? 0 : 1) }
             return
         }
+        if arguments.count >= 5, arguments[1] == "--nano-fixture", let pid = pid_t(arguments[2]) {
+            let report = URL(fileURLWithPath: arguments[3])
+            let paths = arguments.dropFirst(4).map { URL(fileURLWithPath: $0) }
+            Task { exit(await NanoFixtureCheck.run(pid: pid, report: report, audio: paths) ? 0 : 1) }
+            return
+        }
         if arguments.count == 6, arguments[1] == "--session-fixture", let pid = pid_t(arguments[2]) {
             let report = URL(fileURLWithPath: arguments[3])
             Task { exit(await SessionFixtureCheck.run(pid: pid, report: report, scenario: arguments[4], web: arguments[5] == "web") ? 0 : 1) }
@@ -50,9 +55,6 @@ import BlaaaCompanionLink
             return
         }
         panel = OverlayPanel(model: model, companionControls: companionControls(inTestWindow: false))
-        resizeSubscription = model.$expanded.removeDuplicates().sink { [weak self] _ in
-            DispatchQueue.main.async { self?.panel.fitOnScreen() }
-        }
         showPanel()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem.button?.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: "Blaaa")

@@ -1,16 +1,19 @@
 import AppKit
 import ColorSync
+import Combine
 import OptionTalkCore
 import SwiftUI
 
 final class OverlayPanel: NSPanel {
     private static let positionKey = "overlayPanelBottomAnchor"
-    private static let chipSize = CGSize(width: 76, height: 32)
+    static let chipSize = CGSize(width: 76, height: 32)
+    private static let previewSize = CGSize(width: 336, height: 84)
     private static let chipEffectPadding: CGFloat = 2
     private static let expandedSize = CGSize(width: 306, height: 500)
     private let model: AppModel
     private let companionControls: CompanionControls
     private let host: NSHostingView<OverlayView>
+    private var resizeSubscription: AnyCancellable?
     private var layoutSize = CGSize.zero
     private var anchor: PanelAnchor?
     private var defaultDisplay = NSScreen.main?.panelDisplayID
@@ -42,6 +45,11 @@ final class OverlayPanel: NSPanel {
         // Let the window own its frame so content updates cannot move the saved anchor.
         host.sizingOptions = []
         contentView = host
+        resizeSubscription = model.$expanded.removeDuplicates()
+            .combineLatest(model.$recording.removeDuplicates(), model.$preview.map(\.isEmpty).removeDuplicates())
+            .sink { [weak self] _ in
+                DispatchQueue.main.async { self?.fitOnScreen() }
+            }
     }
 
     func fitOnScreen() {
@@ -53,7 +61,7 @@ final class OverlayPanel: NSPanel {
         let preferredScreen = NSScreen.screens.first { $0.panelDisplayID == display }
         let screen = preferredScreen ?? primary
         let visible = screen.visibleFrame
-        let preferredSize = model.expanded ? Self.expandedSize : Self.chipSize
+        let preferredSize = model.expanded ? Self.expandedSize : model.showsLivePreview ? Self.previewSize : Self.chipSize
         let size = CGSize(width: min(preferredSize.width, visible.width), height: min(preferredSize.height, visible.height))
         if layoutSize != size {
             layoutSize = size

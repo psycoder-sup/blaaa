@@ -28,49 +28,12 @@ enum LocalModule {
     }
 }
 
-/// Converter and continuation are used only on the audio queue. No microphone buffer escapes its tap lifetime.
-final class AudioBridge: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "OptionTalk.audio")
-    private let converter: AnalyzerInputConverter
-    private let continuation: AsyncThrowingStream<AnalyzerInput, Error>.Continuation
-    private var stopped = false
-    private var sawBuffer = false
-    private var acceptedInput = false
-    private var meterLevel = 0
-    private let firstInput = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-    init(format: AVAudioFormat, continuation: AsyncThrowingStream<AnalyzerInput, Error>.Continuation) {
-        converter = AnalyzerInputConverter(analyzerFormat: format); self.continuation = continuation
-    }
-    func feed(_ buffer: AVAudioPCMBuffer) {
-        // Synchronous serial access keeps AVAudioEngine's reusable buffer valid during conversion.
-        queue.sync {
-            guard !stopped, buffer.frameLength > 0 else { return }
-            if !sawBuffer {
-                sawBuffer = true
-                let frames = buffer.frameLength
-                Task { @MainActor in PipelineDiagnostics.shared.record("AUDIO_FIRST_BUFFER", fields: ["frames": String(frames)]) }
-            }
-            do {
-                let inputs = try converter.convert(buffer, at: nil)
-                meterLevel = Self.level(of: buffer)
-                for input in inputs { continuation.yield(input) }
-                if !inputs.isEmpty && !acceptedInput {
-                    acceptedInput = true
-                    firstInput.continuation.yield(())
-                    firstInput.continuation.finish()
-                }
-            } catch {
-                stopped = true
-                firstInput.continuation.finish()
-                continuation.finish(throwing: error)
-            }
-        }
-    }
-    var hasInput: Bool { queue.sync { acceptedInput } }
-    var inputLevel: Int { queue.sync { meterLevel } }
+enum AudioMeter {
+    static let maximumLevel = 12
 
-    private static func level(of buffer: AVAudioPCMBuffer) -> Int {
+    static func level(of buffer: AVAudioPCMBuffer) -> Int {
         let frames = Int(buffer.frameLength)
+        guard frames > 0 else { return 0 }
         let channels = Int(buffer.format.channelCount)
         let sampleStride = buffer.stride
         func meanSquare(sample: (Int, Int) -> Double) -> Double {
@@ -99,8 +62,50 @@ final class AudioBridge: @unchecked Sendable {
         guard power.isFinite, power > 0 else { return 0 }
         // Quantize RMS between -55 and -12 dBFS so small fluctuations don't invalidate the view.
         let normalized = (10 * log10(power) + 55) / 43
-        return Int((min(max(normalized, 0), 1) * 12).rounded())
+        return Int((min(max(normalized, 0), 1) * Double(maximumLevel)).rounded())
     }
+}
+
+/// Converter and continuation are used only on the audio queue. No microphone buffer escapes its tap lifetime.
+final class AudioBridge: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "OptionTalk.audio")
+    private let converter: AnalyzerInputConverter
+    private let continuation: AsyncThrowingStream<AnalyzerInput, Error>.Continuation
+    private var stopped = false
+    private var sawBuffer = false
+    private var acceptedInput = false
+    private var meterLevel = 0
+    private let firstInput = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    init(format: AVAudioFormat, continuation: AsyncThrowingStream<AnalyzerInput, Error>.Continuation) {
+        converter = AnalyzerInputConverter(analyzerFormat: format); self.continuation = continuation
+    }
+    func feed(_ buffer: AVAudioPCMBuffer) {
+        // Synchronous serial access keeps AVAudioEngine's reusable buffer valid during conversion.
+        queue.sync {
+            guard !stopped, buffer.frameLength > 0 else { return }
+            if !sawBuffer {
+                sawBuffer = true
+                let frames = buffer.frameLength
+                Task { @MainActor in PipelineDiagnostics.shared.record("AUDIO_FIRST_BUFFER", fields: ["frames": String(frames)]) }
+            }
+            do {
+                let inputs = try converter.convert(buffer, at: nil)
+                meterLevel = AudioMeter.level(of: buffer)
+                for input in inputs { continuation.yield(input) }
+                if !inputs.isEmpty && !acceptedInput {
+                    acceptedInput = true
+                    firstInput.continuation.yield(())
+                    firstInput.continuation.finish()
+                }
+            } catch {
+                stopped = true
+                firstInput.continuation.finish()
+                continuation.finish(throwing: error)
+            }
+        }
+    }
+    var hasInput: Bool { queue.sync { acceptedInput } }
+    var inputLevel: Int { queue.sync { meterLevel } }
 
     func waitForFirstInput(timeout: Duration) async throws {
         try await withThrowingTaskGroup(of: Void.self) { group in
