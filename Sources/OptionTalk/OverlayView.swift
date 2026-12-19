@@ -7,58 +7,91 @@ struct OverlayView: View {
     let companionControls: CompanionControls
     let size: CGSize
     let resetPosition: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showPermissionDiagnostic = false
+    private static let recordingGrowth: [CGFloat] = [1.5, 4.5, 7, 3.5, 2]
 
-    private var chipState: (label: String, symbol: String, tint: Color) {
-        if model.recording { return ("듣는 중", "waveform", .red) }
-        if model.busy { return (model.text.isEmpty ? "처리 중" : "정리 중", "waveform", .teal) }
-        if !model.text.isEmpty { return ("텍스트 보기", "text.bubble", model.error ? .orange : .teal) }
-        if model.error || !model.permissions.missing(accessibilityLabel: model.accessibilityLabel).isEmpty {
-            return ("확인 필요", "exclamationmark.circle.fill", .orange)
+    private var recordingColors: (ring: Color, dots: Color) {
+        if colorScheme == .dark {
+            return (
+                Color(red: 1, green: 100.0 / 255, blue: 110.0 / 255),
+                Color(red: 1, green: 179.0 / 255, blue: 184.0 / 255)
+            )
         }
-        if model.preparingModel { return ("준비 중", "mic", .secondary) }
-        if !model.modelReady { return ("모델 준비", "mic", .orange) }
-        return ("Blaaa", "mic.fill", .teal)
+        return (
+            Color(red: 209.0 / 255, green: 41.0 / 255, blue: 68.0 / 255),
+            Color(red: 173.0 / 255, green: 32.0 / 255, blue: 56.0 / 255)
+        )
+    }
+
+    private var chipState: String {
+        if model.recording { return "듣는 중" }
+        if model.busy { return model.text.isEmpty ? "처리 중" : "정리 중" }
+        if !model.text.isEmpty { return "텍스트 보기" }
+        if model.error || !model.permissions.missing(accessibilityLabel: model.accessibilityLabel).isEmpty {
+            return "확인 필요"
+        }
+        if model.preparingModel { return "준비 중" }
+        if !model.modelReady { return "모델 준비" }
+        return "대기 중"
     }
 
     var body: some View {
         if model.expanded { expandedPanel } else { chip }
     }
 
-    private var chip: some View {
-        let state = chipState
-        return HStack(spacing: 0) {
-            grip
-            Button {
-                model.expanded = true
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: state.symbol)
-                        .foregroundStyle(state.tint)
-                    Text(state.label)
-                        .font(.system(size: 12, weight: .semibold))
-                        .lineLimit(1)
-                    Spacer(minLength: 2)
-                    Image(systemName: "chevron.up")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.leading, 6)
-                .padding(.trailing, 12)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Blaaa 펼치기")
-            .accessibilityValue(state.label)
-            .accessibilityHint("전체 상태, 녹음 버튼 및 설정을 엽니다.")
-            .accessibilityIdentifier("OptionTalkExpand")
-            .help("Blaaa 펼치기")
+    @ViewBuilder
+    private var chipSurface: some View {
+        if reduceTransparency {
+            chipContent
+                .background(Color(nsColor: .windowBackgroundColor), in: Capsule())
+        } else {
+            chipContent
+                // Keep the foreground legible when the window behind the glass has the opposite appearance.
+                .background(Color(nsColor: .windowBackgroundColor).opacity(0.45), in: Capsule())
+                .glassEffect(.regular.interactive(), in: Capsule())
         }
-        .padding(.leading, 5)
+    }
+
+    private var chip: some View {
+        chipSurface
+            .overlay {
+                if model.recording {
+                    Capsule(style: .circular)
+                        .strokeBorder(recordingColors.ring, lineWidth: 1.5)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .overlay {
+                PanelDragRegion(value: chipState) {
+                    model.expanded = true
+                }
+            }
+    }
+
+    private var chipContent: some View {
+        let level = model.recording && !reduceMotion ? CGFloat(model.inputLevel) / 12 : 0
+        let dots = HStack(spacing: 0) {
+            ForEach(Self.recordingGrowth.indices, id: \.self) { index in
+                let height = 4.5 + level * Self.recordingGrowth[index]
+                Capsule(style: .circular)
+                    .frame(width: 4.5, height: height)
+                    .frame(width: 11, height: 12)
+            }
+        }
+        return Group {
+            if model.recording {
+                dots.foregroundStyle(recordingColors.dots)
+            } else {
+                dots.foregroundStyle(.primary)
+            }
+        }
         .frame(width: size.width, height: size.height)
-        .background(.regularMaterial, in: Capsule())
-        .overlay { Capsule().strokeBorder(.primary.opacity(0.16)).allowsHitTesting(false) }
+        .animation(reduceMotion || !model.recording ? nil : .easeOut(duration: 0.12), value: level)
+        .accessibilityHidden(true)
     }
 
     private var expandedPanel: some View {

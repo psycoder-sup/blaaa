@@ -11,6 +11,7 @@ struct SessionFixtureConfiguration {
     var finalized = false
     private(set) var finishCount = 0
     private(set) var inputEnded = false
+    let inputLevel = 0
 
     func start(locale: String, preloaded: PreparedSpeech?, onFailure: @escaping (String) -> Void, update: @escaping (String) -> Void) async throws {
         update("한")

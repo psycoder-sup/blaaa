@@ -36,6 +36,7 @@ final class AudioBridge: @unchecked Sendable {
     private var stopped = false
     private var sawBuffer = false
     private var acceptedInput = false
+    private var meterLevel = 0
     private let firstInput = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
     init(format: AVAudioFormat, continuation: AsyncThrowingStream<AnalyzerInput, Error>.Continuation) {
         converter = AnalyzerInputConverter(analyzerFormat: format); self.continuation = continuation
@@ -51,6 +52,7 @@ final class AudioBridge: @unchecked Sendable {
             }
             do {
                 let inputs = try converter.convert(buffer, at: nil)
+                meterLevel = Self.level(of: buffer)
                 for input in inputs { continuation.yield(input) }
                 if !inputs.isEmpty && !acceptedInput {
                     acceptedInput = true
@@ -65,6 +67,40 @@ final class AudioBridge: @unchecked Sendable {
         }
     }
     var hasInput: Bool { queue.sync { acceptedInput } }
+    var inputLevel: Int { queue.sync { meterLevel } }
+
+    private static func level(of buffer: AVAudioPCMBuffer) -> Int {
+        let frames = Int(buffer.frameLength)
+        let channels = Int(buffer.format.channelCount)
+        let sampleStride = buffer.stride
+        func meanSquare(sample: (Int, Int) -> Double) -> Double {
+            var loudest = 0.0
+            for channel in 0..<channels {
+                var sum = 0.0
+                for frame in 0..<frames {
+                    let value = sample(channel, frame * sampleStride)
+                    sum += value * value
+                }
+                loudest = max(loudest, sum / Double(frames))
+            }
+            return loudest
+        }
+
+        let power: Double
+        if let samples = buffer.floatChannelData {
+            power = meanSquare { Double(samples[$0][$1]) }
+        } else if let samples = buffer.int16ChannelData {
+            power = meanSquare { Double(samples[$0][$1]) / 32768 }
+        } else if let samples = buffer.int32ChannelData {
+            power = meanSquare { Double(samples[$0][$1]) / 2147483648 }
+        } else {
+            return 0
+        }
+        guard power.isFinite, power > 0 else { return 0 }
+        // Quantize RMS between -55 and -12 dBFS so small fluctuations don't invalidate the view.
+        let normalized = (10 * log10(power) + 55) / 43
+        return Int((min(max(normalized, 0), 1) * 12).rounded())
+    }
 
     func waitForFirstInput(timeout: Duration) async throws {
         try await withThrowingTaskGroup(of: Void.self) { group in
@@ -126,6 +162,7 @@ final class AudioBridge: @unchecked Sendable {
 }
 
 @MainActor protocol DictationSpeech {
+    var inputLevel: Int { get }
     func start(locale: String, preloaded: PreparedSpeech?, onFailure: @escaping (String) -> Void, update: @escaping (String) -> Void) async throws
     func endInput()
     func finish() async throws -> String
@@ -141,6 +178,7 @@ final class AudioBridge: @unchecked Sendable {
     private var receivedInput = false
     private var cancelled = false
     private(set) var transcript = Transcript()
+    var inputLevel: Int { bridge?.inputLevel ?? 0 }
 
     private func prepare(locale: String, preloaded: PreparedSpeech? = nil, onFailure: @escaping (String) -> Void, update: @escaping (String) -> Void) async throws {
         PipelineDiagnostics.shared.record("SPEECH_PREPARE", fields: ["preloaded": String(preloaded != nil)])
