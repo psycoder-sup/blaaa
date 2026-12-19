@@ -4,6 +4,85 @@ import OptionTalkCore
 import XCTest
 
 final class OverlayPreviewTests: XCTestCase {
+    @MainActor func testOffscreenChipClickSurvivesDictationRelease() async throws {
+        _ = NSApplication.shared
+        for withPreview in [false, true] {
+            let speech = OverlayFixtureSpeech()
+            let model = AppModel(
+                sessionFixture: .init(pid: 0, allowPaste: false, makeSpeech: { speech }),
+                useNano: false, saveNanoPreference: { _ in }
+            )
+            defer { model.shutdown() }
+            model.armSessionFixture()
+            let receiver = CompanionReceiver(captureCaret: { nil }, allowsInsertion: { false })
+            let controls = CompanionControls(receiver: receiver, toggle: {}, showCode: {})
+            let prefs = OverlayPositionDefaults()
+            let panel = OverlayPanel(model: model, companionControls: controls, positionDefaults: prefs)
+            panel.fitOnScreen()
+            let anchor = try actualChip(in: panel)
+            let point = anchor.center
+            var expansions = 0
+            let observation = model.$expanded.sink { if $0 { expansions += 1 } }
+            defer { observation.cancel() }
+
+            func key(_ down: Bool) {
+                let side = model.keys.side
+                model.keys.receive(type: .flagsChanged, code: side.keyCode, flags: down ? 0x80000 | side.deviceMask : 0)
+            }
+            for dragging in [false, true] {
+                key(true)
+                let deadline = ContinuousClock.now + .seconds(3)
+                while !model.recording && model.busy && ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                XCTAssertTrue(model.recording)
+                if withPreview { speech.update?("안녕하세요") }
+                panel.fitOnScreen()
+                let pressed = try chipHitTarget(in: panel)
+                XCTAssertEqual(pressed.accessibilityRole(), .button)
+                XCTAssertEqual(pressed.accessibilityValue() as? String, "듣는 중")
+                pressed.mouseDown(with: try mouse(.leftMouseDown, at: point, in: panel))
+                XCTAssertEqual(expansions, dragging ? 1 : 0)
+                XCTAssertTrue(model.text.isEmpty)
+
+                key(false)
+                XCTAssertFalse(model.recording)
+                XCTAssertTrue(model.busy)
+                XCTAssertTrue(model.preview.isEmpty)
+                panel.fitOnScreen()
+                XCTAssertEqual(try actualChip(in: panel), anchor)
+                _ = try chipHitTarget(in: panel)
+
+                // Deliver subsequent events to the mouse-down target as AppKit does for a drag.
+                let end = CGPoint(x: point.x + (dragging ? 24 : 2), y: point.y)
+                pressed.mouseDragged(with: try mouse(.leftMouseDragged, at: end, in: panel))
+                pressed.mouseUp(with: try mouse(.leftMouseUp, at: end, in: panel))
+                XCTAssertEqual(expansions, 1, "preview=\(withPreview), drag=\(dragging)")
+                XCTAssertEqual(model.expanded, !dragging)
+                if dragging {
+                    let moved = anchor.offsetBy(dx: 24, dy: 0)
+                    XCTAssertEqual(try actualChip(in: panel), moved)
+                    let restored = OverlayPanel(model: model, companionControls: controls, positionDefaults: prefs)
+                    restored.fitOnScreen()
+                    XCTAssertEqual(try actualChip(in: restored), moved)
+                } else {
+                    // An extra up has no corresponding press.
+                    pressed.mouseUp(with: try mouse(.leftMouseUp, at: end, in: panel))
+                    XCTAssertEqual(expansions, 1)
+                    model.expanded = false
+                    panel.fitOnScreen()
+                }
+                let finishDeadline = ContinuousClock.now + .seconds(3)
+                while model.busy && ContinuousClock.now < finishDeadline {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                XCTAssertFalse(model.busy)
+                XCTAssertEqual(model.text, "안녕하세요")
+            }
+            XCTAssertFalse(panel.isVisible)
+        }
+    }
+
     @MainActor func testOffscreenChipStaysAtDraggedAnchorThroughPreviewChanges() async throws {
         _ = NSApplication.shared
         let screen = try XCTUnwrap(NSScreen.screens.first)
@@ -79,6 +158,19 @@ final class OverlayPreviewTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         let dragRegion = try XCTUnwrap(surface(host))
         return panel.convertToScreen(dragRegion.convert(dragRegion.bounds, to: nil))
+    }
+
+    @MainActor private func chipHitTarget(in panel: OverlayPanel) throws -> PanelDragRegion.Surface {
+        let center = panel.convertPoint(fromScreen: try actualChip(in: panel).center)
+        let host = try XCTUnwrap(panel.contentView)
+        let hit = host.hitTest(host.superview?.convert(center, from: nil) ?? center)
+        return try XCTUnwrap(hit as? PanelDragRegion.Surface)
+    }
+
+    @MainActor private func mouse(_ type: NSEvent.EventType, at point: CGPoint, in panel: OverlayPanel) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.mouseEvent(with: type, location: panel.convertPoint(fromScreen: point), modifierFlags: [],
+                                       timestamp: 0, windowNumber: panel.windowNumber, context: nil,
+                                       eventNumber: 1, clickCount: 1, pressure: 0))
     }
 }
 

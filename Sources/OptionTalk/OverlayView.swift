@@ -8,6 +8,7 @@ struct OverlayView: View {
     let size: CGSize
     var compactLayout: CompactPanelLayout? = nil
     let resetPosition: () -> Void
+    var updateChipState: (String) -> Void = { _ in }
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -50,14 +51,10 @@ struct OverlayView: View {
                         .position(x: preview.midX - layout.frame.minX, y: layout.frame.maxY - preview.midY)
                 }
                 meter
-                    .overlay {
-                        PanelDragRegion(value: chipState) {
-                            model.expanded = true
-                        }
-                    }
                     .position(x: layout.chip.midX - layout.frame.minX, y: layout.frame.maxY - layout.chip.midY)
             }
             .frame(width: size.width, height: size.height)
+            .onChange(of: chipState, initial: true) { _, state in updateChipState(state) }
         }
     }
 
