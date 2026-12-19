@@ -2,16 +2,31 @@ import AVFoundation
 import FluidAudio
 import Foundation
 
-/// One loaded model per app. Predictions wait for the preceding request to exit,
-/// including a cancelled preview whose Core ML prediction is still returning.
+/// Predictions wait for the preceding request, including a cancelled Core ML preview.
 actor NanoSpeechRuntime {
     static let sampleRate = 16_000
 
     static var modelDirectory: URL {
+        let root: URL
         if let path = ProcessInfo.processInfo.environment["BLAAA_NANO_MODEL_DIR"], !path.isEmpty {
-            return URL(fileURLWithPath: path, isDirectory: true)
+            root = URL(fileURLWithPath: path, isDirectory: true)
+        } else {
+            root = URL.applicationSupportDirectory.appending(path: "Blaaa/Models/Cohere-Nano/q8", directoryHint: .isDirectory)
         }
-        return URL.applicationSupportDirectory.appending(path: "Blaaa/Models/Cohere-Nano/q8", directoryHint: .isDirectory)
+        return resolveModelDirectory(root: root)
+    }
+
+    static func resolveModelDirectory(root: URL) -> URL {
+        guard let generation = try? FileManager.default.destinationOfSymbolicLink(
+            atPath: root.appending(path: "current").path
+        ) else { return root }
+        return URL(fileURLWithPath: generation, isDirectory: true, relativeTo: root).absoluteURL
+    }
+
+    static func loadInstalled() async throws -> NanoSpeechRuntime? {
+        let directory = modelDirectory
+        guard FileManager.default.fileExists(atPath: directory.appending(path: "vocab.json").path) else { return nil }
+        return try await NanoSpeechRuntime(directory: directory)
     }
 
     private let pipeline = CoherePipeline()
@@ -32,11 +47,6 @@ actor NanoSpeechRuntime {
             _ = await preceding?.result
             try Task.checkCancellation()
 
-            // Reject digital silence and very low input before inference.
-            let minimumActiveSamples = Self.sampleRate / 50
-            guard samples.lazy.filter({ abs($0) >= 0.003 }).prefix(minimumActiveSamples).count == minimumActiveSamples else {
-                return ""
-            }
             let result = try await pipeline.transcribeLong(
                 audio: samples, models: models, language: nil, transcriptMode: .verbatim,
                 chunking: .pauseAligned(maxSeconds: 20, searchSeconds: 4), skipSilentWindows: true

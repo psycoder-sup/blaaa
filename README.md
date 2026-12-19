@@ -59,7 +59,7 @@ API 근거: [SpeechAnalyzer](https://developer.apple.com/documentation/speech/sp
 
 ### Cohere Nano on Mac
 
-On Apple Silicon, Blaaa can use Cohere Transcribe 2 Nano for automatic Korean and English recognition, including mixed phrases. While recording, revisable text appears above the five-dot chip or next to the meter in the expanded panel. On release, Blaaa decodes the full recording and checks the release-time caret before inserting the final text once.
+On Apple Silicon, Blaaa can use Cohere Transcribe 2 Nano for automatic Korean and English recognition, including mixed phrases. While recording, revisable text appears beside the meter in the expanded panel. In the compact panel, the preview fits above or below the stationary five-dot chip. On release, Blaaa decodes the full recording and checks the release-time caret before inserting the final text once.
 
 Download the local Core ML weights once, then build. The setup script downloads about 555 MB to `~/Library/Application Support/Blaaa/Models/Cohere-Nano/q8` by default. Pass a directory to the script and set `BLAAA_NANO_MODEL_DIR` to the same path when launching the executable to use a separate model location.
 
@@ -70,4 +70,13 @@ Download the local Core ML weights once, then build. The setup script downloads 
 
 The staged bundle is at `build/pending/Blaaa.app`. If a signing identity is unavailable, set `OPTIONTALK_SIGN_IDENTITY=-` for an ad-hoc build. macOS permissions depend on the bundle signature and path. To run with custom weights, use `BLAAA_NANO_MODEL_DIR=/path/to/q8 build/pending/Blaaa.app/Contents/MacOS/OptionTalk`.
 
-Cohere Nano loads in the background. The Mac uses the selected Apple on-device language until Nano is ready, and whenever you turn off **Cohere Nano 사용**. Setup and the first dependency build need internet access. Speech recognition reads the model directory and runs locally. This uses [Cohere's Apache 2.0 Nano model](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano), the [pinned FluidInference Core ML conversion](https://huggingface.co/FluidInference/cohere-transcribe-2.0-nano-coreml/tree/e7abe35295a4d6e7cea3d8c81655f7223f10b31f), and [FluidAudio 0.18.7](https://github.com/FluidInference/FluidAudio/tree/v0.18.7).
+Rerun setup to repair the model. Setup verifies the pinned files before switching `current` to the new generation. Existing installs with model files directly in the chosen directory still work. Setup keeps earlier generations so a reader that already opened one can finish safely.
+
+Turning on **Cohere Nano 사용** loads Nano in the background. The Mac uses the selected Apple on-device language until Nano is ready and whenever Nano is off. Turning Nano off releases the cached runtime. Setup and the first dependency build need internet access. Speech recognition runs locally. This uses [Cohere's Apache 2.0 Nano model](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano), the [pinned FluidInference Core ML conversion](https://huggingface.co/FluidInference/cohere-transcribe-2.0-nano-coreml/tree/e7abe35295a4d6e7cea3d8c81655f7223f10b31f), and [FluidAudio 0.18.7](https://github.com/FluidInference/FluidAudio/tree/v0.18.7).
+
+The decode-only Nano fixture accepts synthetic WAV files and uses the staged app without microphone access or editor writes. Set `BLAAA_NANO_MODEL_DIR` to an isolated model directory and use a staged copy outside the regular install. For the quiet-speech regression, supply `quiet.wav` with “안녕하세요. 오늘 회의를 시작합니다.” attenuated to a peak of 0.0029 full scale, and `empty.wav` with digital silence.
+
+```sh
+"$staged_app/Contents/MacOS/OptionTalk" --nano-fixture 0 "$scratch/report" \
+  "$scratch/ko.wav" "$scratch/quiet.wav" "$scratch/empty.wav"
+```

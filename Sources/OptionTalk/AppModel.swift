@@ -40,14 +40,27 @@ import OptionTalkCore
     @Published var allowPaste = UserDefaults.standard.bool(forKey: "allowPaste") {
         didSet { UserDefaults.standard.set(allowPaste, forKey: "allowPaste") }
     }
-    @Published var useNano = UserDefaults.standard.object(forKey: "useNano") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(useNano, forKey: "useNano") }
+    @Published var useNano: Bool {
+        didSet {
+            guard useNano != oldValue else { return }
+            saveNanoPreference(useNano)
+            updateNanoAvailability()
+        }
     }
-    @Published private(set) var nanoStatus = "Cohere Nano · 모델 확인 중…"
-    @Published private var nano: NanoSpeechRuntime?
+    @Published private(set) var nanoStatus = ""
+    @Published private(set) var nano: NanoSpeechRuntime?
+    private let saveNanoPreference: (Bool) -> Void
+    private let loadNano: () async throws -> NanoSpeechRuntime?
+    private var nanoLoad: Task<Void, Never>?
     @Published var modelStatus = "온디바이스 모델 확인 중…"
     @Published private(set) var appleModelReady = false
-    var modelReady: Bool { (useNano && nano != nil) || appleModelReady }
+    private var activeNano: NanoSpeechRuntime? { useNano ? nano : nil }
+    var modelReady: Bool { activeNano != nil || appleModelReady }
+
+    func makeDictationSpeech() -> DictationSpeech {
+        if let activeNano { return NanoSpeechSession(runtime: activeNano) }
+        return SpeechSession()
+    }
     var showsLivePreview: Bool { recording && !preview.isEmpty }
     @Published var preparingModel = false
     @Published var microphone = false
@@ -64,8 +77,17 @@ import OptionTalkCore
     private var sleepObserver: NSObjectProtocol?
     private let sessionFixture: SessionFixtureConfiguration?
     let keys = GlobalKeys()
-    init(sessionFixture: SessionFixtureConfiguration? = nil) {
+    init(
+        sessionFixture: SessionFixtureConfiguration? = nil,
+        useNano: Bool = UserDefaults.standard.object(forKey: "useNano") as? Bool ?? true,
+        saveNanoPreference: @escaping (Bool) -> Void = { UserDefaults.standard.set($0, forKey: "useNano") },
+        loadNano: @escaping () async throws -> NanoSpeechRuntime? = { try await NanoSpeechRuntime.loadInstalled() }
+    ) {
         self.sessionFixture = sessionFixture
+        self.useNano = useNano
+        self.saveNanoPreference = saveNanoPreference
+        self.loadNano = loadNano
+        nanoStatus = useNano ? "Cohere Nano · 모델 확인 중…" : "Cohere Nano · 꺼짐"
     }
     var showTestField: (() -> Void)?
     var accessibilityLabel: String {
@@ -128,22 +150,33 @@ import OptionTalkCore
             Task { @MainActor in self?.cancel("잠자기로 취소했습니다.") }
         }
         Task { await checkModel(download: false) }
-        Task { await prepareNano() }
+        updateNanoAvailability()
     }
-    private func prepareNano() async {
-        let directory = NanoSpeechRuntime.modelDirectory
-        guard FileManager.default.fileExists(atPath: directory.appending(path: "vocab.json").path) else {
-            nanoStatus = "Cohere Nano · 모델 파일 없음"
+
+    func updateNanoAvailability() {
+        guard useNano else {
+            nanoLoad?.cancel()
+            nano = nil
+            nanoStatus = "Cohere Nano · 꺼짐"
             return
         }
         nanoStatus = "Cohere Nano · 미리 불러오는 중…"
-        do {
-            nano = try await NanoSpeechRuntime(directory: directory)
-            nanoStatus = "Cohere Nano · 한국어/English 자동 감지"
-            PipelineDiagnostics.shared.record("NANO_MODEL_READY")
-        } catch {
-            nanoStatus = "Cohere Nano · 준비 실패"
-            PipelineDiagnostics.shared.record("NANO_MODEL_FAILED")
+        let previous = nanoLoad
+        nanoLoad = Task { [weak self, loadNano] in
+            // A cancelled Core ML load can still be running. Let it finish before loading again.
+            await previous?.value
+            guard !Task.isCancelled else { return }
+            do {
+                let loaded = try await loadNano()
+                guard !Task.isCancelled, let self else { return }
+                nano = loaded
+                nanoStatus = loaded == nil ? "Cohere Nano · 모델 파일 없음" : "Cohere Nano · 한국어/English 자동 감지"
+                if loaded != nil { PipelineDiagnostics.shared.record("NANO_MODEL_READY") }
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                nanoStatus = "Cohere Nano · 준비 실패"
+                PipelineDiagnostics.shared.record("NANO_MODEL_FAILED")
+            }
         }
     }
 
@@ -258,7 +291,6 @@ import OptionTalkCore
         PipelineDiagnostics.shared.record("SESSION_BEGIN", fields: ["trigger": fromButton ? "button" : "global", "side": shortcut.rawValue])
         trace("\(shortcut.label) 누름")
         guard !busy else { trace("기존 세션 처리 중 · 반복 누름 무시"); PipelineDiagnostics.shared.record("BLOCKED_BUSY"); return }
-        let activeNano = useNano ? nano : nil
         guard !preparingModel || activeNano != nil else { status = "언어 모델 준비 중입니다. 완료 후 다시 눌러 주세요."; error = true; trace(status); PipelineDiagnostics.shared.record("BLOCKED_MODEL_LOADING"); return }
         let speech: DictationSpeech
         if let sessionFixture {
@@ -270,8 +302,7 @@ import OptionTalkCore
                 status = "필요한 권한: \(missing.joined(separator: " · "))"; error = true; expanded = true; trace(status); PipelineDiagnostics.shared.record("BLOCKED_PERMISSION"); return
             }
             guard modelReady else { status = "설정에서 언어 모델을 준비해 주세요."; error = true; expanded = true; trace(status); return }
-            if let activeNano { speech = NanoSpeechSession(runtime: activeNano) }
-            else { speech = SpeechSession() }
+            speech = makeDictationSpeech()
         }
         guard let id = machine.begin() else { return }
         buttonSession = fromButton
@@ -393,5 +424,11 @@ import OptionTalkCore
         } catch { status = "음성 파일 검사 실패: \(error.localizedDescription)"; self.error = true; PipelineDiagnostics.shared.record("FIXTURE_FAILED") }
         trace(status)
     }
-    func shutdown() { cancel(); keys.stop(); timer?.invalidate() }
+    func shutdown() {
+        nanoLoad?.cancel()
+        nano = nil
+        cancel()
+        keys.stop()
+        timer?.invalidate()
+    }
 }

@@ -68,6 +68,7 @@ import AVFoundation
                 let input = try AVAudioFile(forReading: file)
                 let duration = Double(input.length) / input.processingFormat.sampleRate / speed
                 let expectedEmpty = name == "empty"
+                let quiet = name == "quiet"
                 let clipboard = pid == 0 ? nil : NSPasteboard.general.changeCount
                 let start = ContinuousClock.now
                 trigger(true)
@@ -121,10 +122,10 @@ import AVFoundation
                     guard variants.isEmpty, app.text.isEmpty, app.error else { throw TalkError("Silence generated a transcript.") }
                     guard meterLevels == [0] else { throw TalkError("Silence moved the input meter.") }
                 } else {
-                    guard meterLevels.count > 1, meterLevels.contains(where: { $0 > 0 }) else {
+                    guard quiet || (meterLevels.count > 1 && meterLevels.contains(where: { $0 > 0 })) else {
                         throw TalkError("The input meter did not respond to \(name).")
                     }
-                    guard variants.count >= 2, !app.text.isEmpty else {
+                    guard (quiet || variants.count >= 2), !app.text.isEmpty else {
                         throw TalkError("Missing preview updates or final transcript for \(name): \(app.status)")
                     }
                     let normalized = app.text.lowercased()
@@ -134,7 +135,8 @@ import AVFoundation
                         "mixed": ["오늘 프로젝트", "blue horizon", "다시 확인해 주세요"],
                         "long": ["오늘 프로젝트", "blue horizon", "다시 확인해 주세요"]
                     ]
-                    guard (phrases[name] ?? []).allSatisfy(normalized.contains) else {
+                    let expectedPhrases = quiet ? phrases["ko"] : phrases[name]
+                    guard (expectedPhrases ?? []).allSatisfy(normalized.contains) else {
                         throw TalkError("Unexpected final transcript for \(name): \(app.text)")
                     }
                     if name == "long" {

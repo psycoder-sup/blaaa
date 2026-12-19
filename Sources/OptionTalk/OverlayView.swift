@@ -6,6 +6,7 @@ struct OverlayView: View {
     @ObservedObject var model: AppModel
     let companionControls: CompanionControls
     let size: CGSize
+    var compactLayout: CompactPanelLayout? = nil
     let resetPosition: () -> Void
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -41,10 +42,12 @@ struct OverlayView: View {
     var body: some View {
         if model.expanded {
             expandedPanel
-        } else {
-            VStack(spacing: 4) {
-                if model.showsLivePreview {
-                    livePreview.frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if let layout = compactLayout {
+            ZStack(alignment: .topLeading) {
+                if model.showsLivePreview, let preview = layout.preview {
+                    livePreview
+                        .frame(width: preview.width, height: preview.height)
+                        .position(x: preview.midX - layout.frame.minX, y: layout.frame.maxY - preview.midY)
                 }
                 meter
                     .overlay {
@@ -52,6 +55,7 @@ struct OverlayView: View {
                             model.expanded = true
                         }
                     }
+                    .position(x: layout.chip.midX - layout.frame.minX, y: layout.frame.maxY - layout.chip.midY)
             }
             .frame(width: size.width, height: size.height)
         }
@@ -122,7 +126,8 @@ struct OverlayView: View {
                 dots.foregroundStyle(.primary)
             }
         }
-        .frame(width: min(size.width, OverlayPanel.chipSize.width), height: OverlayPanel.chipSize.height)
+        .frame(width: compactLayout?.chip.width ?? min(size.width, CompactPanelLayout.chipSize.width),
+               height: compactLayout?.chip.height ?? CompactPanelLayout.chipSize.height)
         .animation(reduceMotion || !model.recording ? nil : .easeOut(duration: 0.12), value: level)
         .accessibilityHidden(true)
     }

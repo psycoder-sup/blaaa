@@ -4,30 +4,29 @@ set -euo pipefail
 directory="${1:-${BLAAA_NANO_MODEL_DIR:-$HOME/Library/Application Support/Blaaa/Models/Cohere-Nano/q8}}"
 revision=e7abe35295a4d6e7cea3d8c81655f7223f10b31f
 base="https://huggingface.co/FluidInference/cohere-transcribe-2.0-nano-coreml/resolve/$revision/q8"
-mkdir -p "$directory"
+manifest="${0:A:h}/nano-model.sha256"
+mkdir -p "$directory/.revisions"
 staging="$(mktemp -d "$directory/.download.XXXXXXXX")"
 trap 'rm -rf "$staging"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
-download() {
-    local file="$1"
-    mkdir -p "$staging/${file:h}"
-    curl --fail --location --silent --show-error --retry 3 "$base/$file" -o "$staging/$file"
+while read -r checksum file; do
+    mkdir -p "$staging/model/${file:h}"
+    curl --fail --location --silent --show-error --retry 3 "$base/$file" -o "$staging/model/$file"
+done < "$manifest"
+(cd "$staging/model" && shasum -a 256 --check --status "$manifest") || {
+    print -u2 'Cohere Nano: downloaded model failed checksum verification.'
+    exit 1
 }
 
-for model in cohere_encoder_v3 cohere_decoder_cache_external_v4; do
-    for file in analytics/coremldata.bin coremldata.bin metadata.json model.mil weights/weight.bin; do
-        download "$model.mlmodelc/$file"
-    done
-done
-download vocab.json
-
-# Publish vocab last. Blaaa uses it to decide if the model files are available.
-for file in "$staging"/*.mlmodelc; do
-    if [[ -d "$file" && -d "$directory/${file:t}" ]]; then
-        cp -R "$file/." "$directory/${file:t}/"
-    else
-        mv -f "$file" "$directory/"
-    fi
-done
-mv -f "$staging/vocab.json" "$directory/"
-print -r -- "Cohere Transcribe 2 Nano: $directory"
+active="$directory/current"
+if [[ -e "$active" && ! -L "$active" ]]; then
+    print -u2 'Cohere Nano: current already exists and is not a symbolic link.'
+    exit 1
+fi
+generation=".revisions/$revision.${staging##*.}"
+mv "$staging/model" "$directory/$generation"
+ln -s "$generation" "$staging/current"
+mv -fh "$staging/current" "$active"
+print -r -- "Cohere Transcribe 2 Nano: $active"

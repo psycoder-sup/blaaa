@@ -6,15 +6,15 @@ import SwiftUI
 
 final class OverlayPanel: NSPanel {
     private static let positionKey = "overlayPanelBottomAnchor"
-    static let chipSize = CGSize(width: 76, height: 32)
-    private static let previewSize = CGSize(width: 336, height: 84)
-    private static let chipEffectPadding: CGFloat = 2
     private static let expandedSize = CGSize(width: 306, height: 500)
+    private let positionDefaults: UserDefaults?
     private let model: AppModel
     private let companionControls: CompanionControls
     private let host: NSHostingView<OverlayView>
     private var resizeSubscription: AnyCancellable?
+    private var compactLayout: CompactPanelLayout?
     private var layoutSize = CGSize.zero
+    private var anchorOffset = CGPoint.zero
     private var anchor: PanelAnchor?
     private var defaultDisplay = NSScreen.main?.panelDisplayID
     private var dragOrigin: (mouse: NSPoint, window: NSPoint)?
@@ -23,11 +23,12 @@ final class OverlayPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
-    init(model: AppModel, companionControls: CompanionControls) {
+    init(model: AppModel, companionControls: CompanionControls, positionDefaults: UserDefaults? = .standard) {
+        self.positionDefaults = positionDefaults
         self.model = model
         self.companionControls = companionControls
-        host = NSHostingView(rootView: OverlayView(model: model, companionControls: companionControls, size: Self.chipSize, resetPosition: {}))
-        if let data = UserDefaults.standard.data(forKey: Self.positionKey) {
+        host = NSHostingView(rootView: OverlayView(model: model, companionControls: companionControls, size: CompactPanelLayout.chipSize, resetPosition: {}))
+        if let data = positionDefaults?.data(forKey: Self.positionKey) {
             anchor = try? JSONDecoder().decode(PanelAnchor.self, from: data)
         }
         super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -61,28 +62,30 @@ final class OverlayPanel: NSPanel {
         let preferredScreen = NSScreen.screens.first { $0.panelDisplayID == display }
         let screen = preferredScreen ?? primary
         let visible = screen.visibleFrame
-        let preferredSize = model.expanded ? Self.expandedSize : model.showsLivePreview ? Self.previewSize : Self.chipSize
-        let size = CGSize(width: min(preferredSize.width, visible.width), height: min(preferredSize.height, visible.height))
-        if layoutSize != size {
-            layoutSize = size
-            host.rootView = OverlayView(model: model, companionControls: companionControls, size: size,
-                                        resetPosition: { [weak self] in self?.resetPosition() })
-        }
         let position = (preferredScreen == nil ? nil : anchor) ?? PanelAnchor(
             display: screen.panelDisplayID,
             bottomCenter: CGPoint(x: visible.midX, y: visible.minY + 16),
             visibleFrame: visible
         )
-        // Liquid Glass draws beyond the capsule. Give its antialiased edge room in the window.
-        let padding = model.expanded ? 0 : Self.chipEffectPadding
-        let targetFrame = position.frame(size: size, in: visible).insetBy(dx: -padding, dy: -padding)
+        let compact = model.expanded ? nil : CompactPanelLayout(
+            anchor: position, visible: visible, showsPreview: model.showsLivePreview
+        )
+        let targetFrame = compact?.frame ?? position.frame(size: Self.expandedSize, in: visible)
+        let anchoredRect = compact?.chip ?? targetFrame
+        anchorOffset = CGPoint(x: anchoredRect.midX - targetFrame.minX, y: anchoredRect.minY - targetFrame.minY)
+        if layoutSize != targetFrame.size || compactLayout != compact {
+            layoutSize = targetFrame.size
+            compactLayout = compact
+            host.rootView = OverlayView(model: model, companionControls: companionControls, size: layoutSize,
+                                        compactLayout: compact, resetPosition: { [weak self] in self?.resetPosition() })
+        }
         if frame != targetFrame { setFrame(targetFrame, display: true) }
     }
 
     func resetPosition() {
         defaultDisplay = (screen ?? NSScreen.main)?.panelDisplayID
         anchor = nil
-        UserDefaults.standard.removeObject(forKey: Self.positionKey)
+        positionDefaults?.removeObject(forKey: Self.positionKey)
         fitOnScreen()
     }
 
@@ -104,13 +107,14 @@ final class OverlayPanel: NSPanel {
         dragOrigin = nil
         if let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? screen ?? NSScreen.screens.first {
             let visible = screen.visibleFrame
-            let contentBottomCenter = CGPoint(x: frame.midX, y: frame.midY - layoutSize.height / 2)
+            let contentBottomCenter = CGPoint(x: frame.minX + anchorOffset.x, y: frame.minY + anchorOffset.y)
             let drop = PanelAnchor(display: screen.panelDisplayID, bottomCenter: contentBottomCenter, visibleFrame: visible)
-            let fitted = drop.frame(size: layoutSize, in: visible)
+            let fitted = model.expanded ? drop.frame(size: Self.expandedSize, in: visible) :
+                CompactPanelLayout(anchor: drop, visible: visible, showsPreview: false).chip
             let saved = PanelAnchor(display: screen.panelDisplayID, bottomCenter: CGPoint(x: fitted.midX, y: fitted.minY), visibleFrame: visible)
             anchor = saved
             if let data = try? JSONEncoder().encode(saved) {
-                UserDefaults.standard.set(data, forKey: Self.positionKey)
+                positionDefaults?.set(data, forKey: Self.positionKey)
             }
         }
         fitOnScreen()
