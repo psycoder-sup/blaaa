@@ -13,11 +13,12 @@ public struct PanelAnchor: Codable {
         bottomOffset = bottomCenter.y - visibleFrame.minY
     }
 
-    public func frame(size preferredSize: CGSize, in visibleFrame: CGRect) -> CGRect {
-        let width = min(preferredSize.width, visibleFrame.width)
-        let height = min(preferredSize.height, visibleFrame.height)
-        let x = min(max(visibleFrame.midX + horizontalOffset - width / 2, visibleFrame.minX), visibleFrame.maxX - width)
-        let y = min(max(visibleFrame.minY + bottomOffset, visibleFrame.minY), visibleFrame.maxY - height)
+    public func frame(size preferredSize: CGSize, in visibleFrame: CGRect, padding: CGFloat = 0) -> CGRect {
+        let bounds = visibleFrame.insetBy(dx: padding, dy: padding)
+        let width = min(preferredSize.width, bounds.width)
+        let height = min(preferredSize.height, bounds.height)
+        let x = min(max(visibleFrame.midX + horizontalOffset - width / 2, bounds.minX), bounds.maxX - width)
+        let y = min(max(visibleFrame.minY + bottomOffset, bounds.minY), bounds.maxY - height)
         return CGRect(x: x, y: y, width: width, height: height)
     }
 }

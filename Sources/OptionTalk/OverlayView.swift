@@ -6,6 +6,7 @@ struct OverlayView: View {
     @ObservedObject var model: AppModel
     let companionControls: CompanionControls
     let size: CGSize
+    var compactLayout: CompactPanelLayout? = nil
     let resetPosition: () -> Void
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -39,7 +40,48 @@ struct OverlayView: View {
     }
 
     var body: some View {
-        if model.expanded { expandedPanel } else { chip }
+        if model.expanded {
+            expandedPanel
+        } else if let layout = compactLayout {
+            ZStack(alignment: .topLeading) {
+                if model.showsLivePreview, let preview = layout.preview {
+                    livePreview
+                        .frame(width: preview.width, height: preview.height)
+                        .position(x: preview.midX - layout.frame.minX, y: layout.frame.maxY - preview.midY)
+                }
+                meter
+                    .overlay {
+                        PanelDragRegion(value: chipState) {
+                            model.expanded = true
+                        }
+                    }
+                    .position(x: layout.chip.midX - layout.frame.minX, y: layout.frame.maxY - layout.chip.midY)
+            }
+            .frame(width: size.width, height: size.height)
+        }
+    }
+
+    @ViewBuilder
+    private var livePreview: some View {
+        let text = model.preview
+        let visible = text.count > 84 ? "… " + String(text.suffix(84)) : text
+        let label = Text(visible)
+            .font(.system(size: 14, weight: .medium))
+            .foregroundStyle(colorScheme == .dark ? Color.white : Color.black)
+            .lineLimit(2)
+            .truncationMode(.head)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+            .accessibilityIdentifier("OptionTalkLivePreview")
+            .accessibilityLabel(text)
+        if reduceTransparency {
+            label.background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
+        } else {
+            label
+                .background(Color(nsColor: .windowBackgroundColor).opacity(0.45), in: RoundedRectangle(cornerRadius: 14))
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 14))
+        }
     }
 
     @ViewBuilder
@@ -55,7 +97,7 @@ struct OverlayView: View {
         }
     }
 
-    private var chip: some View {
+    private var meter: some View {
         chipSurface
             .overlay {
                 if model.recording {
@@ -65,15 +107,10 @@ struct OverlayView: View {
                         .accessibilityHidden(true)
                 }
             }
-            .overlay {
-                PanelDragRegion(value: chipState) {
-                    model.expanded = true
-                }
-            }
     }
 
     private var chipContent: some View {
-        let level = model.recording && !reduceMotion ? CGFloat(model.inputLevel) / 12 : 0
+        let level = model.recording && !reduceMotion ? CGFloat(model.inputLevel) / CGFloat(AudioMeter.maximumLevel) : 0
         let dots = HStack(spacing: 0) {
             ForEach(Self.recordingGrowth.indices, id: \.self) { index in
                 let height = 4.5 + level * Self.recordingGrowth[index]
@@ -89,7 +126,8 @@ struct OverlayView: View {
                 dots.foregroundStyle(.primary)
             }
         }
-        .frame(width: size.width, height: size.height)
+        .frame(width: compactLayout?.chip.width ?? min(size.width, CompactPanelLayout.chipSize.width),
+               height: compactLayout?.chip.height ?? CompactPanelLayout.chipSize.height)
         .animation(reduceMotion || !model.recording ? nil : .easeOut(duration: 0.12), value: level)
         .accessibilityHidden(true)
     }
@@ -99,6 +137,12 @@ struct OverlayView: View {
             HoldToTalkButton { model.holdButton($0) }
                 .frame(height: 34)
                 .help("누르고 있는 동안 녹음합니다. 놓는 순간의 입력 커서를 사용합니다.")
+            if model.recording {
+                HStack(spacing: 6) {
+                    meter.accessibilityHidden(true)
+                    if model.showsLivePreview { livePreview }
+                }
+            }
             companionControls
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
@@ -193,7 +237,10 @@ struct OverlayView: View {
             }
             .pickerStyle(.segmented)
             .disabled(model.busy)
-            Picker("인식 언어", selection: $model.locale) {
+            Toggle("Cohere Nano 사용", isOn: $model.useNano)
+                .disabled(model.busy)
+            Text(model.nanoStatus).font(.caption)
+            Picker("Apple 인식 언어", selection: $model.locale) {
                 Text("한국어").tag("ko-KR")
                 Text("English").tag("en-US")
             }
