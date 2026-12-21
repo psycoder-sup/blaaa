@@ -10,6 +10,9 @@ import UniformTypeIdentifiers
 
 private struct CompanionView: View {
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+    @ScaledMetric(relativeTo: .body) private var statusHeight: CGFloat = 74
     @StateObject private var model = DictationModel()
     @State private var code = ""
     @State private var remember = false
@@ -21,61 +24,21 @@ private struct CompanionView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Blaaa").font(.system(.largeTitle, design: .rounded, weight: .bold))
-                    Label(connectionTitle, systemImage: model.connection == .connected ? "checkmark.circle.fill" : "desktopcomputer")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(model.connection == .connected ? Color.green : Color.secondary)
-                }
-
-                connectionControls
-                if !model.connectionNotice.isEmpty {
-                    Text(model.connectionNotice)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-                HStack {
-                    Text("Dictation language")
-                    Spacer()
-                    Picker("Dictation language", selection: $language) {
-                        ForEach(languages, id: \.self) { identifier in
-                            Text(Locale.current.localizedString(forIdentifier: identifier) ?? identifier).tag(identifier)
+        NavigationStack {
+            home
+                .navigationTitle("Blaaa")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        NavigationLink {
+                            settings
+                        } label: {
+                            Label("Settings", systemImage: "gearshape")
                         }
+                        .disabled(model.phase != .idle)
                     }
-                    .labelsHidden()
                 }
-                .disabled(model.phase != .idle)
-
-                if !model.hasPermissions {
-                    Button(model.requestingPermissions ? "Waiting for permission…" : "Enable microphone and speech") {
-                        model.enablePermissions()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(model.requestingPermissions)
-                }
-
-                HoldControl(
-                    title: holdTitle,
-                    enabled: model.hasPermissions && (model.phase == .idle || model.phase == .recording),
-                    recording: model.phase == .recording,
-                    onPress: { model.press(locale: Locale(identifier: language)) },
-                    onLift: model.lift,
-                    onCancel: model.cancelRecording
-                )
-                .frame(height: 112)
-                Text(model.feedback.isEmpty ? "Hold while speaking. Lift to finish." : model.feedback)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                transcriptCard
-            }
-            .frame(maxWidth: 510)
-            .padding(24)
-            .frame(maxWidth: .infinity)
         }
-        .scrollDismissesKeyboard(.interactively)
-        .background(Color(uiColor: .systemGroupedBackground))
         .overlay {
             if scenePhase != .active { Color(uiColor: .systemBackground).ignoresSafeArea() }
         }
@@ -100,22 +63,94 @@ private struct CompanionView: View {
         }
     }
 
-    @ViewBuilder private var transcriptCard: some View {
-        if !model.transcript.isEmpty {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text("Last transcript").font(.headline)
-                    Spacer()
-                    Button("Copy", systemImage: "doc.on.doc", action: copyTranscript)
-                        .buttonStyle(.bordered)
-                        .disabled(model.phase != .idle)
-                }
-                Text(model.transcript)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+    private var home: some View {
+        GeometryReader { geometry in
+            ScrollView {
+                recordingControls
+                    .frame(maxWidth: 420)
+                    .padding(24)
+                    .frame(maxWidth: .infinity, minHeight: geometry.size.height)
             }
-            .padding()
-            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 18))
+            .scrollBounceBehavior(.basedOnSize)
         }
+        .background(Color(uiColor: .systemGroupedBackground))
+        .onDisappear { model.cancelRecording() }
+    }
+
+    private var recordingControls: some View {
+        VStack(spacing: 18) {
+            recordingControl
+                .frame(width: 180, height: 180)
+
+            VStack(spacing: 6) {
+                Text(holdTitle)
+                    .font(.title2.weight(.semibold))
+                    .accessibilityHidden(true)
+                Text(recordingStatus)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(minHeight: statusHeight, alignment: .top)
+
+            Label(connectionTitle, systemImage: model.connection == .connected ? "checkmark.circle" : "desktopcomputer")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+        .multilineTextAlignment(.center)
+    }
+
+    private var recordingControl: some View {
+        let requestPermission: (() -> Void)? = model.hasPermissions ? nil : { model.enablePermissions() }
+        let enabled = !model.requestingPermissions && (model.phase == .idle || model.phase == .recording)
+        return HoldControl(
+            title: holdTitle,
+            phase: model.phase,
+            enabled: enabled,
+            requestPermission: requestPermission,
+            onPress: { startRecording(from: $0) },
+            onLift: { model.lift() },
+            onCancel: { model.cancelRecording() }
+        )
+        .disabled(!enabled)
+    }
+
+    private var settings: some View {
+        Form {
+            Section("Mac connection") {
+                Label(connectionTitle, systemImage: "desktopcomputer")
+                connectionControls
+                if !model.connectionNotice.isEmpty {
+                    Text(model.connectionNotice)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Section("Dictation") {
+                Picker("Dictation language", selection: $language) {
+                    ForEach(languages, id: \.self) { identifier in
+                        Text(Locale.current.localizedString(forIdentifier: identifier) ?? identifier).tag(identifier)
+                    }
+                }
+                if !model.hasPermissions {
+                    Button(permissionTitle, action: model.enablePermissions)
+                        .disabled(model.requestingPermissions)
+                    Button("Open iOS Settings") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                    }
+                }
+            }
+            if !model.transcript.isEmpty {
+                Section("Last transcript") {
+                    Text(model.transcript)
+                    Button("Copy", systemImage: "doc.on.doc", action: copyTranscript)
+                    if model.feedback == "Copied." {
+                        Text(model.feedback).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .navigationTitle("Settings")
+        .scrollDismissesKeyboard(.interactively)
     }
 
     @ViewBuilder private var connectionControls: some View {
@@ -201,10 +236,40 @@ private struct CompanionView: View {
 
     private var holdTitle: String {
         switch model.phase {
-        case .idle: "Hold to talk"
-        case .recording: "Listening · lift to finish"
-        case .finalizing: "Finalizing…"
+        case .idle: model.hasPermissions ? (voiceOverEnabled ? "Start recording" : "Hold to talk") : permissionTitle
+        case .recording: "Listening"
+        case .finalizing: "Processing speech…"
         case .sending: "Waiting for Mac…"
+        }
+    }
+
+    private var permissionTitle: String {
+        model.requestingPermissions ? "Waiting for permission…" : "Enable microphone and speech"
+    }
+
+    private var recordingStatus: String {
+        switch model.phase {
+        case .idle:
+            if !model.feedback.isEmpty { return model.feedback }
+            return model.hasPermissions
+                ? (voiceOverEnabled ? "Double-tap to start or finish." : "Hold while speaking. Lift to finish.")
+                : "Blaaa needs access to both to record."
+        case .recording:
+            return voiceOverEnabled ? "Double-tap to finish." : "Lift to finish."
+        case .finalizing:
+            return "Finishing the transcript on this iPhone."
+        case .sending:
+            return "Waiting for the Mac to confirm insertion."
+        }
+    }
+
+    private func startRecording(from view: UIView) {
+        model.press(locale: Locale(identifier: language)) {
+            if #available(iOS 17.5, *) {
+                UIImpactFeedbackGenerator(style: .light, view: view).impactOccurred()
+            } else {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            }
         }
     }
 
@@ -219,49 +284,78 @@ private struct CompanionView: View {
 
 private struct HoldControl: UIViewRepresentable {
     var title: String
+    var phase: DictationModel.Phase
     var enabled: Bool
-    var recording: Bool
-    var onPress: () -> Void
+    var requestPermission: (() -> Void)?
+    var onPress: (UIView) -> Void
     var onLift: () -> Void
     var onCancel: () -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
-
-    func makeUIView(context: Context) -> UIButton {
-        let button = UIButton(type: .system)
+    func makeUIView(context: Context) -> HoldButton {
+        let button = HoldButton(type: .system)
         button.isMultipleTouchEnabled = false
-        button.addTarget(context.coordinator, action: #selector(Coordinator.press), for: .touchDown)
-        button.addTarget(context.coordinator, action: #selector(Coordinator.lift), for: [.touchUpInside, .touchUpOutside])
-        button.addTarget(context.coordinator, action: #selector(Coordinator.cancel), for: .touchCancel)
-        button.accessibilityHint = "Keep your finger down to record. Lift your finger to finish."
+        button.addTarget(button, action: #selector(HoldButton.press), for: .touchDown)
+        button.addTarget(button, action: #selector(HoldButton.liftInside), for: .touchUpInside)
+        button.addTarget(button, action: #selector(HoldButton.lift), for: .touchUpOutside)
+        button.addTarget(button, action: #selector(HoldButton.cancel), for: .touchCancel)
+        button.accessibilityIdentifier = "record-control"
         return button
     }
 
-    func updateUIView(_ button: UIButton, context: Context) {
-        context.coordinator.control = self
-        var configuration = UIButton.Configuration.filled()
-        configuration.title = title
-        configuration.image = UIImage(systemName: recording ? "waveform" : "mic.fill")
-        configuration.imagePadding = 10
-        configuration.titleAlignment = .center
-        configuration.cornerStyle = .capsule
-        configuration.baseBackgroundColor = recording ? .systemRed : (enabled ? .label : .tertiarySystemFill)
-        configuration.baseForegroundColor = recording ? .white : (enabled ? .systemBackground : .secondaryLabel)
-        configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-            var outgoing = incoming
-            outgoing.font = UIFont.preferredFont(forTextStyle: .headline)
-            return outgoing
+    func updateUIView(_ button: HoldButton, context: Context) {
+        button.control = self
+        let recording = phase == .recording
+        let image: String
+        switch phase {
+        case .idle: image = "mic.fill"
+        case .recording: image = "waveform"
+        case .finalizing: image = "ellipsis"
+        case .sending: image = "arrow.up"
         }
+        var configuration = UIButton.Configuration.filled()
+        configuration.image = UIImage(systemName: image, withConfiguration: UIImage.SymbolConfiguration(pointSize: 56, weight: .medium))
+        configuration.cornerStyle = .capsule
+        configuration.baseBackgroundColor = recording ? .systemRed : .label
+        configuration.baseForegroundColor = recording ? .white : .systemBackground
         button.configuration = configuration
         button.isEnabled = enabled
         button.accessibilityLabel = title
+        button.accessibilityHint = enabled && requestPermission == nil
+            ? (recording ? "Finishes recording." : "Starts recording. Activate again to finish.")
+            : nil
     }
 
-    @MainActor final class Coordinator: NSObject {
-        var control: HoldControl
-        init(_ control: HoldControl) { self.control = control }
-        @objc func press() { control.onPress() }
-        @objc func lift() { control.onLift() }
-        @objc func cancel() { control.onCancel() }
+    final class HoldButton: UIButton {
+        var control: HoldControl?
+
+        @objc func press() {
+            guard isEnabled, let control, control.enabled else { return }
+            control.onPress(self)
+        }
+
+        @objc func liftInside() {
+            guard isEnabled, let control, control.enabled else { return }
+            if let requestPermission = control.requestPermission {
+                requestPermission()
+            } else {
+                control.onLift()
+            }
+        }
+
+        @objc func lift() {
+            guard isEnabled, let control, control.enabled else { return }
+            control.onLift()
+        }
+        @objc func cancel() { control?.onCancel() }
+
+        override func accessibilityActivate() -> Bool {
+            guard isEnabled, let control, control.enabled else { return false }
+            if control.requestPermission != nil || control.phase == .recording {
+                liftInside()
+            } else {
+                press()
+            }
+            return true
+        }
     }
 }

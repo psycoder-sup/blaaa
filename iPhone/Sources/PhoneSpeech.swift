@@ -12,6 +12,7 @@ import Speech
     private var task: SFSpeechRecognitionTask?
     private var hasTap = false
     private var audioActive = false
+    private var restoreHapticsSetting = false
 
     static var hasPermission: Bool {
         AVAudioApplication.shared.recordPermission == .granted &&
@@ -39,6 +40,9 @@ import Speech
         try audio.setCategory(.record, mode: .measurement)
         try audio.setActive(true)
         audioActive = true
+        if !audio.allowHapticsAndSystemSoundsDuringRecording {
+            restoreHapticsSetting = (try? audio.setAllowHapticsAndSystemSoundsDuringRecording(true)) != nil
+        }
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
         guard format.channelCount > 0, format.sampleRate > 0 else { throw SpeechError.noInput }
@@ -85,6 +89,10 @@ import Speech
 
     private func deactivateAudio() {
         if audioActive {
+            if restoreHapticsSetting {
+                try? audio.setAllowHapticsAndSystemSoundsDuringRecording(false)
+                restoreHapticsSetting = false
+            }
             try? audio.setActive(false, options: .notifyOthersOnDeactivation)
             audioActive = false
         }
