@@ -22,12 +22,12 @@
 
 ## 처음 사용
 
-1. 패널 설정에서 **마이크**, **Device Control and Data Access** (일부 macOS 버전에서는 Accessibility), **입력 모니터링**을 허용합니다. 거부한 마이크 권한은 시스템 설정 → 개인정보 보호 및 보안 → 마이크에서 변경하세요.
+1. 메뉴 막대의 Blaaa 아이콘에서 **패널 보기**를 선택합니다. 패널 설정에서 **마이크**, **Device Control and Data Access** (일부 macOS 버전에서는 Accessibility), **입력 모니터링**을 허용합니다. 거부한 마이크 권한은 시스템 설정 → 개인정보 보호 및 보안 → 마이크에서 변경하세요.
 2. **모델 준비**를 눌러 선택 언어 모델을 설치합니다. 최초 Apple 모델 다운로드는 네트워크를 사용하지만 음성 인식은 기기 안에서만 실행합니다. 지원하지 않는 기기·언어·모델 상태는 명시적으로 표시하며 서버 서비스로 전환하지 않습니다.
 3. 권한 변경 후 **키 감시 다시 연결** 또는 앱 재실행. **전용 테스트 필드**에서 먼저 사용하세요.
 4. 선택한 Option (기본 왼쪽) 또는 패널의 녹음 버튼을 누른 채 말합니다. ‘듣고 있어요’부터 녹음되며, 누르는 동안 앱이나 커서를 옮겨도 계속 녹음합니다. 놓는 순간의 입력란과 선택 범위를 확인한 뒤 최종 처리합니다. 이후 입력 대상이 바뀌었거나 안전하게 확인할 수 없으면 패널의 **텍스트 복사**로 결과를 가져갈 수 있습니다. **Esc** 또는 패널의 **취소**로 받아쓰기를 취소합니다.
 
-화면 아래 가운데에 있는 **Blaaa 칩**을 클릭하면 패널이 위로 펼쳐집니다. **여기를 누른 채 말하기** 버튼으로도 받아쓸 수 있습니다. 다섯 점이 있는 칩이나 펼친 패널 아래의 손잡이를 끌면 다음 실행에도 위치가 복원됩니다. 메뉴 막대 또는 패널 설정의 **패널 위치 초기화**로 화면 아래 가운데로 돌아갈 수 있습니다. 펼친 패널에서 전체 상태와 설정을 볼 수 있고, **권한 진단**에서 실제 Option 이벤트 수신 측·횟수·시각을 확인할 수 있습니다. 로컬 단계 기록은 `build/diagnostics/events.log`에 남고 전사 내용·오디오는 기록하지 않습니다.
+받아쓰기를 시작하면 일곱 점이 있는 **Blaaa 칩**이 나타나고, 처리가 끝나면 사라집니다. 칩을 클릭하거나 메뉴 막대에서 **패널 보기**를 선택하면 마지막 전사와 설정을 열 수 있습니다. **여기를 누른 채 말하기** 버튼으로도 받아쓸 수 있습니다. 칩이나 펼친 패널 아래의 손잡이를 끌면 다음 실행에도 위치가 복원됩니다. 메뉴 막대 또는 패널 설정의 **패널 위치 초기화**로 화면 아래 가운데로 돌아갈 수 있습니다. 펼친 패널에서 전체 상태와 설정을 볼 수 있고, **권한 진단**에서 실제 Option 이벤트 수신 측·횟수·시각을 확인할 수 있습니다. 로컬 단계 기록은 `build/diagnostics/events.log`에 남고 전사 내용·오디오는 기록하지 않습니다.
 
 Apple 인식 경로에서는 SpeechAnalyzer / SpeechTranscriber를 우선 사용하며 언어가 미지원이면 온디바이스 전용 DictationTranscriber를 사용합니다. 마이크 권한이 필요합니다.
 
@@ -65,7 +65,7 @@ API 근거: [SpeechAnalyzer](https://developer.apple.com/documentation/speech/sp
 
 ### Cohere Nano on Mac
 
-On Apple Silicon, Blaaa can use Cohere Transcribe 2 Nano for automatic Korean and English recognition, including mixed phrases. While recording, revisable text appears beside the meter in the expanded panel. In the compact panel, the preview fits above or below the stationary five-dot chip. On release, Blaaa decodes the full recording and checks the release-time caret before inserting the final text once.
+On Apple Silicon, Blaaa can use Cohere Transcribe 2 Nano for automatic Korean and English recognition, including mixed phrases. While recording, revisable text appears beside the meter in the expanded panel. In the compact panel, the preview fits above or below the stationary seven-dot chip. On release, Blaaa decodes the full recording and checks the release-time caret before inserting the final text once. With Accessibility access, the compact chip opens near the caret or focused field when Blaaa can locate it, and otherwise uses the saved position. The preview keeps three rolling lines. Reduce Motion turns off the dot and particle animation. The compact chip hides when dictation ends. Open **패널 보기** from the menu bar for the last transcript and settings. The start sound plays on outputs macOS identifies as headphones. The stop sound plays after capture ends, subject to system mute and interface sound settings.
 
 Download the local Core ML weights once, then build. The setup script downloads about 555 MB to `~/Library/Application Support/Blaaa/Models/Cohere-Nano/q8` by default. Pass a directory to the script and set `BLAAA_NANO_MODEL_DIR` to the same path when launching the executable to use a separate model location.
 

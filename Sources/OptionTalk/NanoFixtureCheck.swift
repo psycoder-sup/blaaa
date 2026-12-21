@@ -24,7 +24,6 @@ import AVFoundation
                 model: app, companionControls: CompanionControls(receiver: companion, toggle: {}, showCode: {})
             )
             panel?.fitOnScreen()
-            panel?.orderFrontRegardless()
             defer {
                 panel?.orderOut(nil)
                 app.shutdown()

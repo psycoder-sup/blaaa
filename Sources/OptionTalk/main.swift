@@ -76,13 +76,12 @@ import BlaaaCompanionLink
             Task { await model.runAudioFixture(url); NSApp.terminate(nil) }
             return
         }
-        panel = OverlayPanel(model: model, companionControls: companionControls(inTestWindow: false))
-        showPanel()
+        panel = OverlayPanel(model: model, companionControls: companionControls(inTestWindow: false),
+                             lookupCaret: CaretGeometry.lookup)
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem.button?.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: "Blaaa")
         let menu = NSMenu()
         menu.addItem(withTitle: "패널 보기", action: #selector(showPanel), keyEquivalent: "")
-        menu.addItem(withTitle: "패널 펼치기", action: #selector(expandPanel), keyEquivalent: "")
         menu.addItem(withTitle: "패널 위치 초기화", action: #selector(resetPanelPosition), keyEquivalent: "")
         configureDictionaryAccess(in: menu)
         menu.addItem(withTitle: "전용 테스트 필드", action: #selector(showTest), keyEquivalent: "")
@@ -108,22 +107,17 @@ import BlaaaCompanionLink
             return
         }
         model.launch()
-        companionSubscription = model.$busy.removeDuplicates().sink { [weak self] busy in
+        companionSubscription = model.$machine.map { $0.phase != .idle }.removeDuplicates().sink { [weak self] busy in
             if busy { self?.companion.invalidateCaret() }
         }
         if CommandLine.arguments.contains("--test-field") || CommandLine.arguments.contains("--button-check") { showTest() }
     }
     @objc func showPanel() {
-        panel.fitOnScreen()
-        panel.orderFrontRegardless()
-    }
-    @objc func expandPanel() {
         model.expanded = true
-        showPanel()
+        panel.fitOnScreen()
     }
     @objc func resetPanelPosition() {
         panel.resetPosition()
-        showPanel()
     }
     func applicationDidChangeScreenParameters(_ notification: Notification) {
         panel?.fitOnScreen()

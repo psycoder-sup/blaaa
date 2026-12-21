@@ -4,7 +4,7 @@ import OptionTalkCore
 import XCTest
 
 final class OverlayPreviewTests: XCTestCase {
-    @MainActor func testOffscreenChipClickSurvivesDictationRelease() async throws {
+    @MainActor func testChipClickSurvivesDictationRelease() async throws {
         _ = NSApplication.shared
         for withPreview in [false, true] {
             let speech = OverlayFixtureSpeech()
@@ -19,6 +19,8 @@ final class OverlayPreviewTests: XCTestCase {
             let prefs = OverlayPositionDefaults()
             let panel = OverlayPanel(model: model, companionControls: controls, positionDefaults: prefs)
             panel.fitOnScreen()
+            XCTAssertFalse(panel.isVisible)
+            XCTAssertTrue(panel.ignoresMouseEvents)
             let anchor = try actualChip(in: panel)
             let point = anchor.center
             var expansions = 0
@@ -79,11 +81,11 @@ final class OverlayPreviewTests: XCTestCase {
                 XCTAssertFalse(model.busy)
                 XCTAssertEqual(model.text, "안녕하세요")
             }
-            XCTAssertFalse(panel.isVisible)
+            try await waitFor { !panel.isVisible }
         }
     }
 
-    @MainActor func testOffscreenChipStaysAtDraggedAnchorThroughPreviewChanges() async throws {
+    @MainActor func testChipStaysAtDraggedAnchorThroughPreviewChanges() async throws {
         _ = NSApplication.shared
         let screen = try XCTUnwrap(NSScreen.screens.first)
         let visible = screen.visibleFrame
@@ -148,6 +150,93 @@ final class OverlayPreviewTests: XCTestCase {
             restored.fitOnScreen()
             XCTAssertEqual(try actualChip(in: restored), dragged)
         }
+    }
+
+    @MainActor func testCaretPlacementIsStableAndLateLookupCannotMoveNextSession() async throws {
+        _ = NSApplication.shared
+        let screen = try XCTUnwrap(NSScreen.screens.first)
+        let visible = screen.visibleFrame
+        let field = CGRect(x: visible.minX + 96, y: visible.midY, width: 160, height: 20)
+        let caret = CGRect(x: field.minX + 24, y: field.minY, width: 0, height: 18)
+        let speech = OverlayFixtureSpeech()
+        let model = AppModel(sessionFixture: .init(pid: 0, allowPaste: false, makeSpeech: { speech }),
+                             useNano: false, saveNanoPreference: { _ in })
+        defer { model.shutdown() }
+        let receiver = CompanionReceiver(captureCaret: { nil }, allowsInsertion: { false })
+        var completions: [@MainActor (CaretGeometry.Bounds?) -> Void] = []
+        let panel = OverlayPanel(model: model, companionControls: .init(receiver: receiver, toggle: {}, showCode: {}),
+                                 positionDefaults: nil, lookupCaret: { completions.append($0) })
+        panel.fitOnScreen()
+        let saved = try actualChip(in: panel)
+
+        model.holdButton(true)
+        panel.fitOnScreen()
+        XCTAssertFalse(panel.isVisible)
+        completions[0](.init(caret: caret, field: field))
+        try await waitFor { model.recording && panel.isVisible }
+        XCTAssertFalse(panel.canBecomeKey)
+        XCTAssertFalse(panel.isKeyWindow)
+        let current = try actualChip(in: panel)
+        XCTAssertEqual(current.midX, caret.minX, accuracy: 0.01)
+        XCTAssertLessThan(current.maxY, caret.minY)
+        speech.update?("Blaaa 테스트 문장입니다. 이어서 표시됩니다.")
+        panel.fitOnScreen()
+        XCTAssertEqual(try actualChip(in: panel), current)
+        XCTAssertLessThan(panel.frame.maxY, caret.minY)
+        completions[0](.init(caret: nil, field: field.offsetBy(dx: 300, dy: 0)))
+        XCTAssertEqual(try actualChip(in: panel), current)
+        model.cancel()
+        model.holdButton(false)
+        try await waitFor { !panel.isVisible }
+
+        model.holdButton(true)
+        panel.fitOnScreen()
+        try await waitFor { panel.isVisible }
+        XCTAssertEqual(try actualChip(in: panel), saved)
+        completions[1](.init(caret: caret, field: field))
+        XCTAssertEqual(try actualChip(in: panel), saved)
+        model.cancel()
+        model.holdButton(false)
+        try await waitFor { !panel.isVisible }
+
+        model.holdButton(true)
+        panel.fitOnScreen()
+        completions[1](.init(caret: caret, field: field))
+        XCTAssertFalse(panel.isVisible)
+        completions[2](.init(caret: nil, field: field))
+        XCTAssertEqual(try actualChip(in: panel).midX, field.minX, accuracy: 0.01)
+        model.cancel()
+        model.holdButton(false)
+        try await waitFor { !panel.isVisible }
+        model.expanded = true
+        panel.fitOnScreen()
+        XCTAssertTrue(panel.isVisible, "The manual panel remains available while idle")
+    }
+
+    @MainActor func testReduceMotionOrdersOutWithoutFade() {
+        _ = NSApplication.shared
+        let model = AppModel(sessionFixture: .init(pid: 0, allowPaste: false, makeSpeech: { OverlayFixtureSpeech() }),
+                             useNano: false, saveNanoPreference: { _ in })
+        defer { model.shutdown() }
+        let receiver = CompanionReceiver(captureCaret: { nil }, allowsInsertion: { false })
+        let panel = OverlayPanel(model: model, companionControls: .init(receiver: receiver, toggle: {}, showCode: {}),
+                                 positionDefaults: nil, shouldReduceMotion: { true })
+        model.holdButton(true)
+        panel.fitOnScreen()
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertEqual(panel.alphaValue, 1)
+        model.cancel()
+        panel.fitOnScreen()
+        XCTAssertFalse(panel.isVisible)
+        XCTAssertTrue(panel.ignoresMouseEvents)
+    }
+
+    @MainActor private func waitFor(_ predicate: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !predicate() && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(predicate())
     }
 
     @MainActor private func actualChip(in panel: OverlayPanel) throws -> CGRect {

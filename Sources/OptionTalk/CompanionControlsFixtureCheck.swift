@@ -12,7 +12,7 @@ import BlaaaCompanionLink
         }
         do {
             app.showTest()
-            app.expandPanel()
+            app.showPanel()
             guard let window = app.testWindow, let editor = app.testEditor else {
                 throw TalkError("Dedicated test window did not open")
             }
