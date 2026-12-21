@@ -4,16 +4,29 @@ import SwiftUI
 
 struct OverlayView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var dictionary: DictionaryStore
     let companionControls: CompanionControls
     let size: CGSize
     var compactLayout: CompactPanelLayout? = nil
     let resetPosition: () -> Void
-    var updateChipState: (String) -> Void = { _ in }
+    let updateChipState: (String) -> Void
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showPermissionDiagnostic = false
+    @State private var rawTranscriptID: UUID?
     private static let recordingGrowth: [CGFloat] = [1.5, 4.5, 7, 3.5, 2]
+
+    init(model: AppModel, companionControls: CompanionControls, size: CGSize, compactLayout: CompactPanelLayout? = nil,
+         resetPosition: @escaping () -> Void, updateChipState: @escaping (String) -> Void = { _ in }) {
+        self.model = model
+        dictionary = model.dictionary
+        self.companionControls = companionControls
+        self.size = size
+        self.compactLayout = compactLayout
+        self.resetPosition = resetPosition
+        self.updateChipState = updateChipState
+    }
 
     private var recordingColors: (ring: Color, dots: Color) {
         if colorScheme == .dark {
@@ -144,7 +157,14 @@ struct OverlayView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     status(model.status)
-                    if !model.text.isEmpty { transcript }
+                    if let result = model.finalTranscript { transcript(result) }
+                    Button {
+                        model.openDictionary?(.browse)
+                    } label: {
+                        Label("사용자 사전", systemImage: "character.book.closed")
+                    }
+                    .disabled(model.busy)
+                    .accessibilityIdentifier("BlaaaUserDictionaryPanel")
                     Divider()
                     settings
                 }
@@ -207,23 +227,60 @@ struct OverlayView: View {
         .accessibilityLabel(model.error ? "오류. \(message)" : message)
     }
 
-    private var transcript: some View {
-        VStack(alignment: .leading, spacing: 4) {
+    private func transcript(_ result: FinalTranscript) -> some View {
+        let showingRaw = rawTranscriptID == result.id
+        return VStack(alignment: .leading, spacing: 4) {
             ScrollView {
-                Text(model.text)
+                Text(showingRaw ? AttributedString(result.raw) : Self.highlighted(result))
                     .font(.system(size: 14))
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(height: 74)
             .accessibilityLabel("인식한 텍스트")
+            if !result.corrections.isEmpty {
+                HStack {
+                    Text("사전 적용 \(result.corrections.count)곳").font(.caption).foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                    Button(showingRaw ? "수정본 보기" : "원문 보기") { rawTranscriptID = showingRaw ? nil : result.id }
+                }
+                .controlSize(.small)
+                if !model.busy {
+                    Menu("적용 항목 편집") {
+                        ForEach(affectedEntries(result), id: \.id) { item in
+                            Button(item.spelling) { model.openDictionary?(.edit(item.id)) }
+                        }
+                    }
+                    .controlSize(.small)
+                    .disabled(affectedEntries(result).isEmpty)
+                }
+            }
             if !model.busy {
-                Button("텍스트 복사") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(model.text, forType: .string)
+                HStack {
+                    Button("텍스트 복사") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(result.corrected, forType: .string)
+                    }
+                    Button("사전에 추가") { model.openDictionary?(.selectAlias(result.id)) }
                 }
                 .controlSize(.small)
             }
         }
+    }
+
+    static func highlighted(_ result: FinalTranscript) -> AttributedString {
+        var text = AttributedString(result.corrected)
+        for correction in result.corrections {
+            if let range = Range(correction.correctedRange, in: result.corrected),
+               let span = Range(range, in: text) {
+                text[span].backgroundColor = .accentColor.opacity(0.17)
+            }
+        }
+        return text
+    }
+
+    private func affectedEntries(_ result: FinalTranscript) -> [DictionaryEntry] {
+        let ids = Set(result.corrections.map(\.entryID))
+        return dictionary.entries.filter { ids.contains($0.id) }
     }
 
     private var settings: some View {
