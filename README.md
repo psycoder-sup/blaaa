@@ -4,7 +4,7 @@
 
 ## 빌드 / 실행
 
-**macOS 27 이상, Xcode 27 SDK / Swift 6**가 필요합니다. 외부 패키지 의존성은 없습니다.
+**macOS 27 이상, Xcode 27 SDK / Swift 6.2 이상**이 필요합니다. 첫 빌드에서 Swift Package Manager가 FluidAudio를 받습니다.
 
 ```sh
 ./scripts/build.sh
@@ -27,9 +27,9 @@
 3. 권한 변경 후 **키 감시 다시 연결** 또는 앱 재실행. **전용 테스트 필드**에서 먼저 사용하세요.
 4. 선택한 Option (기본 왼쪽) 또는 패널의 녹음 버튼을 누른 채 말합니다. ‘듣고 있어요’부터 녹음되며, 누르는 동안 앱이나 커서를 옮겨도 계속 녹음합니다. 놓는 순간의 입력란과 선택 범위를 확인한 뒤 최종 처리합니다. 이후 입력 대상이 바뀌었거나 안전하게 확인할 수 없으면 패널의 **텍스트 복사**로 결과를 가져갈 수 있습니다. **Esc** 또는 패널의 **취소**로 받아쓰기를 취소합니다.
 
-화면 아래 가운데에 있는 **Blaaa 칩**을 클릭하면 패널이 위로 펼쳐집니다. **여기를 누른 채 말하기** 버튼으로도 받아쓸 수 있습니다. 칩 왼쪽이나 펼친 패널 아래의 손잡이를 끌면 다음 실행에도 위치가 복원됩니다. 메뉴 막대 또는 패널 설정의 **패널 위치 초기화**로 화면 아래 가운데로 돌아갈 수 있습니다. 펼친 패널에서 전체 상태와 설정을 볼 수 있고, **권한 진단**에서 실제 Option 이벤트 수신 측·횟수·시각을 확인할 수 있습니다. 로컬 단계 기록은 `build/diagnostics/events.log`에 남고 전사 내용·오디오는 기록하지 않습니다.
+화면 아래 가운데에 있는 **Blaaa 칩**을 클릭하면 패널이 위로 펼쳐집니다. **여기를 누른 채 말하기** 버튼으로도 받아쓸 수 있습니다. 다섯 점이 있는 칩이나 펼친 패널 아래의 손잡이를 끌면 다음 실행에도 위치가 복원됩니다. 메뉴 막대 또는 패널 설정의 **패널 위치 초기화**로 화면 아래 가운데로 돌아갈 수 있습니다. 펼친 패널에서 전체 상태와 설정을 볼 수 있고, **권한 진단**에서 실제 Option 이벤트 수신 측·횟수·시각을 확인할 수 있습니다. 로컬 단계 기록은 `build/diagnostics/events.log`에 남고 전사 내용·오디오는 기록하지 않습니다.
 
-SpeechAnalyzer / SpeechTranscriber를 우선 사용하며 언어가 미지원이면 온디바이스 전용 DictationTranscriber를 명시해 사용합니다. 이 경로는 서버 음성 인식 권한을 요청하지 않습니다. 마이크 권한은 필요합니다. 이전 SFSpeechRecognizer 원격 경로는 없습니다.
+Apple 인식 경로에서는 SpeechAnalyzer / SpeechTranscriber를 우선 사용하며 언어가 미지원이면 온디바이스 전용 DictationTranscriber를 사용합니다. 마이크 권한이 필요합니다.
 
 앱을 시작하거나 인식 언어를 바꾸면 선택된 언어의 설치된 모델을 미리 불러옵니다. 준비 중에는 패널에서 상태를 확인할 수 있으며, 첫 받아쓰기가 준비된 분석기를 한 번 사용합니다. 다음 받아쓰기는 새 분석기를 만들고 Apple Speech의 프로세스 수명 모델 캐시를 사용합니다.
 
@@ -47,6 +47,12 @@ SpeechAnalyzer / SpeechTranscriber를 우선 사용하며 언어가 미지원이
 - AX 직접 입력도 다른 프로세스와 원자적 트랜잭션을 제공하지 않습니다. 특히 대체 붙여넣기는 제출 직후 대상 앱 내부에서 포커스를 바꾸는 극단적 경합을 완전히 증명할 수 없습니다. 엄격한 안전성이 필요한 경우 기본 직접 입력만 사용하세요.
 - 처리 중 반복 누름은 무시합니다. 준비 전에 놓으면 취소하며 이전 세션 콜백은 무시합니다. 녹음은 최대 2분, 최종 처리는 15초 제한. 음성·전사 내용을 디스크나 서버에 저장하지 않습니다. 삽입에 실패하면 최종 텍스트가 패널에 남아 ‘텍스트 복사’로 가져올 수 있습니다. 명시적으로 취소하면 진행 중인 텍스트를 지웁니다.
 
+## 사용자 사전
+
+메뉴 막대나 펼친 패널에서 **사용자 사전**을 열어 원하는 표기와 발음을 등록하세요. 한 항목에 발음을 여러 개 추가할 수 있습니다. `⌘S`로 저장하고 `Esc`로 편집을 취소할 수 있습니다. **발음 녹음**은 마이크 권한과 준비된 Cohere Nano 모델이 필요합니다. 녹음을 끝내면 제안된 발음을 수정하고 확인한 뒤 저장할 수 있습니다.
+
+사전은 이 Mac에 저장되며 Nano와 Apple 온디바이스 받아쓰기의 최종 입력과 복사에 적용됩니다. 발음은 대소문자를 구분하여 단어 단위로 일치시키고, 인식한 한국어 조사는 그대로 붙입니다. 펼친 패널에서 적용된 표기와 원문을 확인하고, **사전에 추가**를 눌러 원문 일부를 발음으로 선택할 수 있습니다.
+
 ## 검증
 
 `./scripts/test.sh`는 Swift 테스트와 격리된 빌드 안전성 테스트를 실행합니다. 키 선택·동시 누름, 상태 조회 오탐 방지, 반복·빠른 해제·취소·오래된 콜백, 부분/최종 문장 처리, 포커스·보안 필드·범위 변경 차단, 클립보드 복구 정책, 서명 실패 시 앱 보존과 준비본 적용을 검증합니다.
@@ -56,3 +62,27 @@ SpeechAnalyzer / SpeechTranscriber를 우선 사용하며 언어가 미지원이
 `./scripts/test-insertion-fixture.sh session-web recreate`는 실제 WebKit 입력란을 받아쓰기 도중 다시 만들고, 놓는 순간의 입력란에 한 번만 붙여넣는지 확인합니다. `session-native`로 AppKit 입력란을 검사할 수 있습니다. 시나리오는 `normal`, `recreate`, `move`, `after-focus`, `after-move`, `after-value`, `cancel`이며, `button-` 접두사를 붙이면 패널 버튼 경로를 사용합니다. 이 검사는 테스트용 인식 결과를 사용하며 마이크를 사용하지 않습니다.
 
 API 근거: [SpeechAnalyzer](https://developer.apple.com/documentation/speech/speechanalyzer), [SpeechTranscriber](https://developer.apple.com/documentation/speech/speechtranscriber), [DictationTranscriber](https://developer.apple.com/documentation/speech/dictationtranscriber), [AssetInventory](https://developer.apple.com/documentation/speech/assetinventory), [AVAudioEngine](https://developer.apple.com/documentation/avfaudio/avaudioengine), [CGEvent tap](https://developer.apple.com/documentation/coregraphics/cgevent/tapcreate(tap:place:options:eventsofinterest:callback:userinfo:)). 설치 SDK 인터페이스와 함께 확인했습니다.
+
+### Cohere Nano on Mac
+
+On Apple Silicon, Blaaa can use Cohere Transcribe 2 Nano for automatic Korean and English recognition, including mixed phrases. While recording, revisable text appears beside the meter in the expanded panel. In the compact panel, the preview fits above or below the stationary five-dot chip. On release, Blaaa decodes the full recording and checks the release-time caret before inserting the final text once.
+
+Download the local Core ML weights once, then build. The setup script downloads about 555 MB to `~/Library/Application Support/Blaaa/Models/Cohere-Nano/q8` by default. Pass a directory to the script and set `BLAAA_NANO_MODEL_DIR` to the same path when launching the executable to use a separate model location.
+
+```sh
+./scripts/setup-nano-model.sh
+./scripts/build.sh --stage
+```
+
+The staged bundle is at `build/pending/Blaaa.app`. If a signing identity is unavailable, set `OPTIONTALK_SIGN_IDENTITY=-` for an ad-hoc build. macOS permissions depend on the bundle signature and path. To run with custom weights, use `BLAAA_NANO_MODEL_DIR=/path/to/q8 build/pending/Blaaa.app/Contents/MacOS/OptionTalk`.
+
+Rerun setup to repair the model. Setup verifies the pinned files before switching `current` to the new generation. Existing installs with model files directly in the chosen directory still work. Setup keeps earlier generations so a reader that already opened one can finish safely.
+
+Turning on **Cohere Nano 사용** loads Nano in the background. The Mac uses the selected Apple on-device language until Nano is ready and whenever Nano is off. Turning Nano off releases the cached runtime. Setup and the first dependency build need internet access. Speech recognition runs locally. This uses [Cohere's Apache 2.0 Nano model](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano), the [pinned FluidInference Core ML conversion](https://huggingface.co/FluidInference/cohere-transcribe-2.0-nano-coreml/tree/e7abe35295a4d6e7cea3d8c81655f7223f10b31f), and [FluidAudio 0.18.7](https://github.com/FluidInference/FluidAudio/tree/v0.18.7).
+
+The decode-only Nano fixture accepts synthetic WAV files and uses the staged app without microphone access or editor writes. Set `BLAAA_NANO_MODEL_DIR` to an isolated model directory and use a staged copy outside the regular install. For the quiet-speech regression, supply `quiet.wav` with “안녕하세요. 오늘 회의를 시작합니다.” attenuated to a peak of 0.0029 full scale, and `empty.wav` with digital silence.
+
+```sh
+"$staged_app/Contents/MacOS/OptionTalk" --nano-fixture 0 "$scratch/report" \
+  "$scratch/ko.wav" "$scratch/quiet.wav" "$scratch/empty.wav"
+```

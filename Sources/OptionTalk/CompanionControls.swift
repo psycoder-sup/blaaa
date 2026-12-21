@@ -6,6 +6,14 @@ struct CompanionControls: View {
     let showCode: () -> Void
     let forget: () -> Void
 
+    init(receiver: CompanionReceiver, toggle: @escaping () -> Void, showCode: @escaping () -> Void,
+         forget: @escaping () -> Void = {}) {
+        self.receiver = receiver
+        self.toggle = toggle
+        self.showCode = showCode
+        self.forget = forget
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {

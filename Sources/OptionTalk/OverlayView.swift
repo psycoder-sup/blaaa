@@ -4,61 +4,144 @@ import SwiftUI
 
 struct OverlayView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var dictionary: DictionaryStore
     let companionControls: CompanionControls
     let size: CGSize
+    var compactLayout: CompactPanelLayout? = nil
     let resetPosition: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showPermissionDiagnostic = false
+    @State private var rawTranscriptID: UUID?
+    private static let recordingGrowth: [CGFloat] = [1.5, 4.5, 7, 3.5, 2]
 
-    private var chipState: (label: String, symbol: String, tint: Color) {
-        if model.recording { return ("듣는 중", "waveform", .red) }
-        if model.busy { return (model.text.isEmpty ? "처리 중" : "정리 중", "waveform", .teal) }
-        if !model.text.isEmpty { return ("텍스트 보기", "text.bubble", model.error ? .orange : .teal) }
-        if model.error || !model.permissions.missing(accessibilityLabel: model.accessibilityLabel).isEmpty {
-            return ("확인 필요", "exclamationmark.circle.fill", .orange)
+    init(model: AppModel, companionControls: CompanionControls, size: CGSize, compactLayout: CompactPanelLayout? = nil,
+         resetPosition: @escaping () -> Void) {
+        self.model = model
+        dictionary = model.dictionary
+        self.companionControls = companionControls
+        self.size = size
+        self.compactLayout = compactLayout
+        self.resetPosition = resetPosition
+    }
+
+    private var recordingColors: (ring: Color, dots: Color) {
+        if colorScheme == .dark {
+            return (
+                Color(red: 1, green: 100.0 / 255, blue: 110.0 / 255),
+                Color(red: 1, green: 179.0 / 255, blue: 184.0 / 255)
+            )
         }
-        if model.preparingModel { return ("준비 중", "mic", .secondary) }
-        if !model.modelReady { return ("모델 준비", "mic", .orange) }
-        return ("Blaaa", "mic.fill", .teal)
+        return (
+            Color(red: 209.0 / 255, green: 41.0 / 255, blue: 68.0 / 255),
+            Color(red: 173.0 / 255, green: 32.0 / 255, blue: 56.0 / 255)
+        )
+    }
+
+    private var chipState: String {
+        if model.recording { return "듣는 중" }
+        if model.busy { return model.text.isEmpty ? "처리 중" : "정리 중" }
+        if !model.text.isEmpty { return "텍스트 보기" }
+        if model.error || !model.permissions.missing(accessibilityLabel: model.accessibilityLabel).isEmpty {
+            return "확인 필요"
+        }
+        if model.preparingModel { return "준비 중" }
+        if !model.modelReady { return "모델 준비" }
+        return "대기 중"
     }
 
     var body: some View {
-        if model.expanded { expandedPanel } else { chip }
+        if model.expanded {
+            expandedPanel
+        } else if let layout = compactLayout {
+            ZStack(alignment: .topLeading) {
+                if model.showsLivePreview, let preview = layout.preview {
+                    livePreview
+                        .frame(width: preview.width, height: preview.height)
+                        .position(x: preview.midX - layout.frame.minX, y: layout.frame.maxY - preview.midY)
+                }
+                meter
+                    .overlay {
+                        PanelDragRegion(value: chipState) {
+                            model.expanded = true
+                        }
+                    }
+                    .position(x: layout.chip.midX - layout.frame.minX, y: layout.frame.maxY - layout.chip.midY)
+            }
+            .frame(width: size.width, height: size.height)
+        }
     }
 
-    private var chip: some View {
-        let state = chipState
-        return HStack(spacing: 0) {
-            grip
-            Button {
-                model.expanded = true
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: state.symbol)
-                        .foregroundStyle(state.tint)
-                    Text(state.label)
-                        .font(.system(size: 12, weight: .semibold))
-                        .lineLimit(1)
-                    Spacer(minLength: 2)
-                    Image(systemName: "chevron.up")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.leading, 6)
-                .padding(.trailing, 12)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Blaaa 펼치기")
-            .accessibilityValue(state.label)
-            .accessibilityHint("전체 상태, 녹음 버튼 및 설정을 엽니다.")
-            .accessibilityIdentifier("OptionTalkExpand")
-            .help("Blaaa 펼치기")
+    @ViewBuilder
+    private var livePreview: some View {
+        let text = model.preview
+        let visible = text.count > 84 ? "… " + String(text.suffix(84)) : text
+        let label = Text(visible)
+            .font(.system(size: 14, weight: .medium))
+            .foregroundStyle(colorScheme == .dark ? Color.white : Color.black)
+            .lineLimit(2)
+            .truncationMode(.head)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+            .accessibilityIdentifier("OptionTalkLivePreview")
+            .accessibilityLabel(text)
+        if reduceTransparency {
+            label.background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
+        } else {
+            label
+                .background(Color(nsColor: .windowBackgroundColor).opacity(0.45), in: RoundedRectangle(cornerRadius: 14))
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 14))
         }
-        .padding(.leading, 5)
-        .frame(width: size.width, height: size.height)
-        .background(.regularMaterial, in: Capsule())
-        .overlay { Capsule().strokeBorder(.primary.opacity(0.16)).allowsHitTesting(false) }
+    }
+
+    @ViewBuilder
+    private var chipSurface: some View {
+        if reduceTransparency {
+            chipContent
+                .background(Color(nsColor: .windowBackgroundColor), in: Capsule())
+        } else {
+            chipContent
+                // Keep the foreground legible when the window behind the glass has the opposite appearance.
+                .background(Color(nsColor: .windowBackgroundColor).opacity(0.45), in: Capsule())
+                .glassEffect(.regular.interactive(), in: Capsule())
+        }
+    }
+
+    private var meter: some View {
+        chipSurface
+            .overlay {
+                if model.recording {
+                    Capsule(style: .circular)
+                        .strokeBorder(recordingColors.ring, lineWidth: 1.5)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+    }
+
+    private var chipContent: some View {
+        let level = model.recording && !reduceMotion ? CGFloat(model.inputLevel) / CGFloat(AudioMeter.maximumLevel) : 0
+        let dots = HStack(spacing: 0) {
+            ForEach(Self.recordingGrowth.indices, id: \.self) { index in
+                let height = 4.5 + level * Self.recordingGrowth[index]
+                Capsule(style: .circular)
+                    .frame(width: 4.5, height: height)
+                    .frame(width: 11, height: 12)
+            }
+        }
+        return Group {
+            if model.recording {
+                dots.foregroundStyle(recordingColors.dots)
+            } else {
+                dots.foregroundStyle(.primary)
+            }
+        }
+        .frame(width: compactLayout?.chip.width ?? min(size.width, CompactPanelLayout.chipSize.width),
+               height: compactLayout?.chip.height ?? CompactPanelLayout.chipSize.height)
+        .animation(reduceMotion || !model.recording ? nil : .easeOut(duration: 0.12), value: level)
+        .accessibilityHidden(true)
     }
 
     private var expandedPanel: some View {
@@ -66,11 +149,24 @@ struct OverlayView: View {
             HoldToTalkButton { model.holdButton($0) }
                 .frame(height: 34)
                 .help("누르고 있는 동안 녹음합니다. 놓는 순간의 입력 커서를 사용합니다.")
+            if model.recording {
+                HStack(spacing: 6) {
+                    meter.accessibilityHidden(true)
+                    if model.showsLivePreview { livePreview }
+                }
+            }
             companionControls
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     status(model.status)
-                    if !model.text.isEmpty { transcript }
+                    if let result = model.finalTranscript { transcript(result) }
+                    Button {
+                        model.openDictionary?(.browse)
+                    } label: {
+                        Label("사용자 사전", systemImage: "character.book.closed")
+                    }
+                    .disabled(model.busy)
+                    .accessibilityIdentifier("BlaaaUserDictionaryPanel")
                     Divider()
                     settings
                 }
@@ -133,23 +229,60 @@ struct OverlayView: View {
         .accessibilityLabel(model.error ? "오류. \(message)" : message)
     }
 
-    private var transcript: some View {
-        VStack(alignment: .leading, spacing: 4) {
+    private func transcript(_ result: FinalTranscript) -> some View {
+        let showingRaw = rawTranscriptID == result.id
+        return VStack(alignment: .leading, spacing: 4) {
             ScrollView {
-                Text(model.text)
+                Text(showingRaw ? AttributedString(result.raw) : Self.highlighted(result))
                     .font(.system(size: 14))
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(height: 74)
             .accessibilityLabel("인식한 텍스트")
+            if !result.corrections.isEmpty {
+                HStack {
+                    Text("사전 적용 \(result.corrections.count)곳").font(.caption).foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                    Button(showingRaw ? "수정본 보기" : "원문 보기") { rawTranscriptID = showingRaw ? nil : result.id }
+                }
+                .controlSize(.small)
+                if !model.busy {
+                    Menu("적용 항목 편집") {
+                        ForEach(affectedEntries(result), id: \.id) { item in
+                            Button(item.spelling) { model.openDictionary?(.edit(item.id)) }
+                        }
+                    }
+                    .controlSize(.small)
+                    .disabled(affectedEntries(result).isEmpty)
+                }
+            }
             if !model.busy {
-                Button("텍스트 복사") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(model.text, forType: .string)
+                HStack {
+                    Button("텍스트 복사") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(result.corrected, forType: .string)
+                    }
+                    Button("사전에 추가") { model.openDictionary?(.selectAlias(result.id)) }
                 }
                 .controlSize(.small)
             }
         }
+    }
+
+    static func highlighted(_ result: FinalTranscript) -> AttributedString {
+        var text = AttributedString(result.corrected)
+        for correction in result.corrections {
+            if let range = Range(correction.correctedRange, in: result.corrected),
+               let span = Range(range, in: text) {
+                text[span].backgroundColor = .accentColor.opacity(0.17)
+            }
+        }
+        return text
+    }
+
+    private func affectedEntries(_ result: FinalTranscript) -> [DictionaryEntry] {
+        let ids = Set(result.corrections.map(\.entryID))
+        return dictionary.entries.filter { ids.contains($0.id) }
     }
 
     private var settings: some View {
@@ -160,7 +293,10 @@ struct OverlayView: View {
             }
             .pickerStyle(.segmented)
             .disabled(model.busy)
-            Picker("인식 언어", selection: $model.locale) {
+            Toggle("Cohere Nano 사용", isOn: $model.useNano)
+                .disabled(model.busy)
+            Text(model.nanoStatus).font(.caption)
+            Picker("Apple 인식 언어", selection: $model.locale) {
                 Text("한국어").tag("ko-KR")
                 Text("English").tag("en-US")
             }

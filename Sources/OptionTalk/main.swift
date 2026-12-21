@@ -5,12 +5,12 @@ import OptionTalkCore
 import BlaaaCompanionLink
 
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
-    let model = AppModel()
+    let model: AppModel
     var panel: OverlayPanel!
+    private(set) var dictionaryWindow: DictionaryWindow?
     var testWindow: NSWindow?
     private(set) weak var testEditor: CompanionTestEditor?
     var statusItem: NSStatusItem!
-    var resizeSubscription: AnyCancellable?
     private(set) lazy var companion = CompanionReceiver(
         captureCaret: { [weak self] in self?.testEditor?.captureCompanionCaret() },
         captureCompatibilityCaret: {
@@ -30,6 +30,16 @@ import BlaaaCompanionLink
     private let companionStatus = NSMenuItem()
     private let companionRememberStatus = NSMenuItem()
     private let companionForget = NSMenuItem()
+    private let presentDictionary: @MainActor (NSWindow) -> Void
+
+    init(model: AppModel, presentDictionary: @escaping @MainActor (NSWindow) -> Void = { window in
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+    }) {
+        self.model = model
+        self.presentDictionary = presentDictionary
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         let arguments = CommandLine.arguments
@@ -43,6 +53,12 @@ import BlaaaCompanionLink
         }
         if arguments.count == 4, arguments[1] == "--insertion-fixture", let pid = pid_t(arguments[2]) {
             Task { exit(await InsertionFixtureCheck.run(pid: pid, mode: arguments[3]) ? 0 : 1) }
+            return
+        }
+        if arguments.count >= 5, arguments[1] == "--nano-fixture", let pid = pid_t(arguments[2]) {
+            let report = URL(fileURLWithPath: arguments[3])
+            let paths = arguments.dropFirst(4).map { URL(fileURLWithPath: $0) }
+            Task { exit(await NanoFixtureCheck.run(pid: pid, report: report, audio: paths) ? 0 : 1) }
             return
         }
         if arguments.count == 6, arguments[1] == "--session-fixture", let pid = pid_t(arguments[2]) {
@@ -61,9 +77,6 @@ import BlaaaCompanionLink
             return
         }
         panel = OverlayPanel(model: model, companionControls: companionControls(inTestWindow: false))
-        resizeSubscription = model.$expanded.removeDuplicates().sink { [weak self] _ in
-            DispatchQueue.main.async { self?.panel.fitOnScreen() }
-        }
         showPanel()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem.button?.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: "Blaaa")
@@ -71,6 +84,7 @@ import BlaaaCompanionLink
         menu.addItem(withTitle: "패널 보기", action: #selector(showPanel), keyEquivalent: "")
         menu.addItem(withTitle: "패널 펼치기", action: #selector(expandPanel), keyEquivalent: "")
         menu.addItem(withTitle: "패널 위치 초기화", action: #selector(resetPanelPosition), keyEquivalent: "")
+        configureDictionaryAccess(in: menu)
         menu.addItem(withTitle: "전용 테스트 필드", action: #selector(showTest), keyEquivalent: "")
         let phone = NSMenuItem(title: "iPhone Companion", action: nil, keyEquivalent: "")
         let phoneMenu = NSMenu(title: phone.title)
@@ -115,6 +129,24 @@ import BlaaaCompanionLink
         panel?.fitOnScreen()
     }
     @objc func quit() { NSApp.terminate(nil) }
+    func configureDictionaryAccess(in menu: NSMenu) {
+        let item = menu.addItem(withTitle: "사용자 사전", action: #selector(showDictionaryFromMenu), keyEquivalent: "")
+        item.target = self
+        item.setAccessibilityIdentifier("BlaaaUserDictionaryMenu")
+        model.openDictionary = { [weak self] route in self?.showDictionary(route) }
+        model.dictionaryIsKey = { [weak self] in self?.dictionaryWindow?.window.isKeyWindow == true }
+    }
+
+    @objc func showDictionaryFromMenu() { showDictionary(.browse) }
+
+    func showDictionary(_ route: DictionaryRoute) {
+        guard !model.busy else { return }
+        if dictionaryWindow == nil { dictionaryWindow = DictionaryWindow(model: model) }
+        if let dictionaryWindow {
+            dictionaryWindow.navigate(route)
+            presentDictionary(dictionaryWindow.window)
+        }
+    }
     func menuNeedsUpdate(_ menu: NSMenu) {
         companionStatus.title = companion.status
         companionPair.isHidden = companion.pairingCode == nil
@@ -243,7 +275,8 @@ import BlaaaCompanionLink
 
 MainActor.assumeIsolated {
     let app = NSApplication.shared
-    let delegate = AppDelegate()
+    let fixture = CommandLine.arguments.dropFirst().contains { $0.hasPrefix("--") && $0.hasSuffix("-fixture") }
+    let delegate = AppDelegate(model: AppModel(dictionaryURL: fixture ? nil : DictionaryStore.localURL))
     app.delegate = delegate
     app.run()
     withExtendedLifetime(delegate) {}

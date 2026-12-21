@@ -81,7 +81,14 @@ import OptionTalkCore
     }
 }
 
-@MainActor final class InsertionTarget {
+@MainActor protocol DictationInsertionTarget: AnyObject {
+    func invalidate()
+    func validate(text: String) -> Bool
+    func stopObserving()
+    func insert(_ text: String, allowPaste: Bool, forceSelectedTextForFixture: Bool) async throws -> String
+}
+
+@MainActor final class InsertionTarget: DictationInsertionTarget {
     let pid: pid_t
     private let application: NSRunningApplication
     private let launchDate: Date?
