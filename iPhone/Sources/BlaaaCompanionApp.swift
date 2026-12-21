@@ -99,17 +99,19 @@ private struct CompanionView: View {
         .multilineTextAlignment(.center)
     }
 
-    private var recordingControl: HoldControl {
+    private var recordingControl: some View {
         let requestPermission: (() -> Void)? = model.hasPermissions ? nil : { model.enablePermissions() }
+        let enabled = !model.requestingPermissions && (model.phase == .idle || model.phase == .recording)
         return HoldControl(
             title: holdTitle,
             phase: model.phase,
-            enabled: !model.requestingPermissions && (model.phase == .idle || model.phase == .recording),
+            enabled: enabled,
             requestPermission: requestPermission,
             onPress: { startRecording(from: $0) },
             onLift: { model.lift() },
             onCancel: { model.cancelRecording() }
         )
+        .disabled(!enabled)
     }
 
     private var settings: some View {
@@ -326,17 +328,28 @@ private struct HoldControl: UIViewRepresentable {
     final class HoldButton: UIButton {
         var control: HoldControl?
 
-        @objc func press() { control?.onPress(self) }
-
-        @objc func liftInside() {
-            if let requestPermission = control?.requestPermission { requestPermission() } else { lift() }
+        @objc func press() {
+            guard isEnabled, let control, control.enabled else { return }
+            control.onPress(self)
         }
 
-        @objc func lift() { control?.onLift() }
+        @objc func liftInside() {
+            guard isEnabled, let control, control.enabled else { return }
+            if let requestPermission = control.requestPermission {
+                requestPermission()
+            } else {
+                control.onLift()
+            }
+        }
+
+        @objc func lift() {
+            guard isEnabled, let control, control.enabled else { return }
+            control.onLift()
+        }
         @objc func cancel() { control?.onCancel() }
 
         override func accessibilityActivate() -> Bool {
-            guard isEnabled, let control else { return false }
+            guard isEnabled, let control, control.enabled else { return false }
             if control.requestPermission != nil || control.phase == .recording {
                 liftInside()
             } else {
