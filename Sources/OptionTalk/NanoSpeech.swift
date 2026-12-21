@@ -143,6 +143,7 @@ private final class NanoAudioInput: @unchecked Sendable {
 
     private let runtime: NanoSpeechRuntime
     private let fixture: (url: URL, speed: Double)?
+    private let previewsEnabled: Bool
     private lazy var engine = AVAudioEngine()
     private var phase = Phase.idle
     private var input: NanoAudioInput?
@@ -156,9 +157,10 @@ private final class NanoAudioInput: @unchecked Sendable {
 
     var inputLevel: Int { input?.inputLevel ?? 0 }
 
-    init(runtime: NanoSpeechRuntime, fixture: (url: URL, speed: Double)? = nil) {
+    init(runtime: NanoSpeechRuntime, fixture: (url: URL, speed: Double)? = nil, previewsEnabled: Bool = true) {
         self.runtime = runtime
         self.fixture = fixture
+        self.previewsEnabled = previewsEnabled
     }
 
     func start(locale: String, preloaded: PreparedSpeech?, onFailure: @escaping (String) -> Void, update: @escaping (String) -> Void) async throws {
@@ -229,7 +231,7 @@ private final class NanoAudioInput: @unchecked Sendable {
     }
 
     private func schedulePreview(update: @escaping (String) -> Void, onFailure: @escaping (String) -> Void) {
-        guard phase == .listening, preview == nil,
+        guard previewsEnabled, phase == .listening, preview == nil,
               samples.count >= max(Self.firstPreview, lastPreviewSample + Self.previewStride) else { return }
         let window = Array(samples.suffix(Self.previewWindow))
         let rolled = window.count < samples.count
