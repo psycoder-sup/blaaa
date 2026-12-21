@@ -46,7 +46,11 @@ import Foundation
 
     func setForeground(_ active: Bool, enteringBackground: Bool) {
         foreground = active
-        if active { hasPermissions = PhoneSpeech.hasPermission }
+        if active {
+            let granted = PhoneSpeech.hasPermission
+            if granted && !hasPermissions { feedback = "" }
+            hasPermissions = granted
+        }
         defer { link.setForeground(active, enteringBackground: enteringBackground) }
         guard !active else { return }
         if phase == .sending {
@@ -78,11 +82,11 @@ import Foundation
         Task {
             hasPermissions = await PhoneSpeech.requestPermission()
             requestingPermissions = false
-            feedback = hasPermissions ? "" : "Allow microphone and speech recognition in Settings."
+            feedback = hasPermissions ? "" : "In Settings, choose Open iOS Settings and allow microphone and speech recognition."
         }
     }
 
-    func press(locale: Locale) {
+    func press(locale: Locale, onStarted: () -> Void) {
         guard foreground, phase == .idle, hasPermissions else { return }
         let id = UUID()
         let speech = PhoneSpeech()
@@ -92,6 +96,7 @@ import Foundation
             session = id
             phase = .recording
             feedback = ""
+            onStarted()
             armDeadline(.seconds(45)) { $0.cancel(reason: "Recording reached the 45-second limit. Hold again to retry.") }
         } catch {
             speech.cancel()
@@ -107,7 +112,7 @@ import Foundation
         phase = .finalizing
         armDeadline(.seconds(9)) {
             if $0.transcriptIsCurrent {
-                $0.cancel(reason: "The Mac didn’t confirm a safe caret. Copy the text below.")
+                $0.cancel(reason: "The Mac didn’t confirm a safe caret. Copy the transcript in Settings.")
             } else {
                 $0.cancel(reason: "Speech recognition timed out. Hold again to retry.")
             }
@@ -153,7 +158,7 @@ import Foundation
             switch result {
             case .inserted: finish("Inserted on Mac.")
             case .copiedToMacClipboard: finish("Copied to Mac clipboard.")
-            case .unsafe: finish("The Mac caret changed or became unavailable. Copy the text below.")
+            case .unsafe: finish("The Mac caret changed or became unavailable. Copy the transcript in Settings.")
             case .unconfirmed: finish("Mac insertion couldn’t be confirmed. Check the Mac field before pasting.")
             }
         default:
@@ -162,18 +167,18 @@ import Foundation
     }
 
     private func deliverWhenReady() {
-        guard let release else { finish("No Mac available at release. Copy the text below."); return }
+        guard let release else { finish("No Mac available at release. Copy the transcript in Settings."); return }
         guard CompanionProtocol.canInsert(transcript) else {
-            cancel(reason: "This transcript can’t be inserted directly. Copy the text below.")
+            cancel(reason: "This transcript can’t be inserted directly. Copy the transcript in Settings.")
             return
         }
         guard let accepted = release.accepted else { return }
         guard accepted else {
-            finish("The Mac didn’t find an available text caret. Copy the text below.")
+            finish("The Mac didn’t find an available text caret. Copy the transcript in Settings.")
             return
         }
         guard link.send(.final(release.id, transcript)) else {
-            finish("Mac disconnected. Copy the text below.")
+            finish("Mac disconnected. Copy the transcript in Settings.")
             return
         }
         self.release?.sentFinal = true
