@@ -8,6 +8,11 @@ struct RollingPreview {
         let text: String
     }
 
+    private struct SentenceEnd: Hashable {
+        let spokenCount: Int
+        let mark: Character
+    }
+
     static let font = NSFont.systemFont(ofSize: 14, weight: .medium)
     private static let rollover = "… "
     private(set) var rows: [Row] = []
@@ -15,14 +20,17 @@ struct RollingPreview {
     private var earlier = ""
     private var rowBase = 0
     private var highWater = 0
+    private var layoutWidth: CGFloat?
 
     /// Returns true when a new line advances past the current partial.
     mutating func update(_ preview: String, width: CGFloat) -> Bool {
         let rolled = preview.hasPrefix(Self.rollover)
         let incoming = rolled ? String(preview.dropFirst(Self.rollover.count)) : preview
+        if layoutWidth == width, incoming == window, rolled || earlier.isEmpty { return false }
+        layoutWidth = width
         let previous = earlier + window
-        if rolled, !window.isEmpty, incoming != window,
-           let overlap = Self.overlap(in: window, with: incoming) {
+        let overlap = rolled && incoming != window ? Self.overlap(in: window, with: incoming) : nil
+        if let overlap {
             earlier += window[..<overlap]
         } else if rolled, incoming != window {
             earlier = ""
@@ -34,9 +42,17 @@ struct RollingPreview {
         window = incoming
 
         let transcript = earlier + window
-        let stablePrefix = zip(previous, transcript).prefix { $0 == $1 }
-        let stableEnd = stablePrefix.reduce(0) { $0 + String($1.0).utf16.count }
-        let breaks = Self.sentenceBreaks(transcript, before: stableEnd)
+        let stableEnd = zip(previous, transcript).prefix { $0 == $1 }.reduce(0) { $0 + String($1.0).utf16.count }
+        var priorEnds: Set<SentenceEnd> = []
+        var stableSpeech = 0
+        if overlap != nil {
+            priorEnds = Set(Self.sentenceEnds(previous).map(\.end))
+            stableSpeech = zip(previous.lazy.filter(Self.isSpoken), transcript.lazy.filter(Self.isSpoken))
+                .prefix { $0 == $1 }.count
+        }
+        let breaks = Self.sentenceEnds(transcript).compactMap { offset, end in
+            offset <= stableEnd || (end.spokenCount <= stableSpeech && priorEnds.contains(end)) ? offset : nil
+        }
         let attributed = NSAttributedString(string: transcript, attributes: [.font: Self.font])
         let typesetter = CTTypesetterCreateWithAttributedString(attributed)
         let text = transcript as NSString
@@ -65,31 +81,44 @@ struct RollingPreview {
         return advances
     }
 
-    private static func sentenceBreaks(_ text: String, before stableEnd: Int) -> [Int] {
-        var breaks: [Int] = []
-        var count = 0
+    private static func sentenceEnds(_ text: String) -> [(offset: Int, end: SentenceEnd)] {
+        var ends: [(Int, SentenceEnd)] = []
+        var offset = 0
+        var spokenCount = 0
         for index in text.indices {
             let character = text[index]
-            count += String(character).utf16.count
-            guard count <= stableEnd else { break }
+            offset += String(character).utf16.count
+            if isSpoken(character) { spokenCount += 1 }
             let next = text.index(after: index)
-            guard next < text.endIndex else { break }
             let sentenceEnd = "。！？".contains(character)
-                || (".?!".contains(character) && text[next].isWhitespace)
-            if sentenceEnd { breaks.append(count) }
+                || (".?!".contains(character) && (next == text.endIndex || text[next].isWhitespace))
+            if sentenceEnd { ends.append((offset, SentenceEnd(spokenCount: spokenCount, mark: character))) }
         }
-        return breaks
+        return ends
     }
 
     private static func overlap(in previous: String, with incoming: String) -> String.Index? {
-        // Match only the previous decode window. Identical rows elsewhere in the transcript may be intentional repeats.
-        var best: (index: String.Index, count: Int)?
-        for index in previous.indices where previous[index] == incoming.first {
-            let count = zip(previous[index...], incoming).prefix { $0 == $1 }.count
-            guard count >= 6, count > (best?.count ?? 0) else { continue }
-            best = (index, count)
+        guard let firstSpoken = incoming.firstIndex(where: isSpoken) else { return nil }
+        let leading = incoming[..<firstSpoken]
+        let incomingSpeech = incoming[firstSpoken...].filter(isSpoken)
+        let previousSpeech = previous.indices.compactMap { index in
+            isSpoken(previous[index]) ? (index: index, character: previous[index]) : nil
         }
-        return best?.index
+        var best: (index: String.Index, count: Int)?
+        for start in previousSpeech.indices where previousSpeech[start].character == incomingSpeech.first {
+            let count = zip(previousSpeech[start...], incomingSpeech).prefix { $0.character == $1 }.count
+            guard count >= 6, count > (best?.count ?? 0) else { continue }
+            best = (previousSpeech[start].index, count)
+        }
+        guard let index = best?.index else { return nil }
+        if !leading.isEmpty, previous[..<index].hasSuffix(leading) {
+            return previous.index(index, offsetBy: -leading.count)
+        }
+        return index
+    }
+
+    private static func isSpoken(_ character: Character) -> Bool {
+        !character.isWhitespace && !character.isPunctuation
     }
 }
 

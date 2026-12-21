@@ -27,6 +27,64 @@ final class RollingPreviewTests: XCTestCase {
         XCTAssertEqual(preview.rows.dropFirst().first?.id, ids[2])
     }
 
+    func testKoreanRolloverKeepsVisibleRowsThroughEarlyPunctuationRevision() {
+        var preview = RollingPreview()
+        _ = preview.update("첫 번째 문장입니다. 오늘 회의에서 제안합니다. 같은 말을 합니다.", width: 270)
+        _ = preview.update("첫 번째 문장입니다. 오늘 회의에서 제안합니다. 같은 말을 합니다. 다시 말합니다.", width: 270)
+        let retained = Array(preview.rows.suffix(2))
+        let revised = "… 회의에서, 제안합니다. 같은 말을 합니다. 다시 말합니다. 계속합니다."
+
+        XCTAssertTrue(preview.update(revised, width: 270))
+        XCTAssertEqual(Array(preview.rows.prefix(2)), retained)
+        XCTAssertEqual(preview.rows.map(\.text), ["같은 말을 합니다.", "다시 말합니다.", "계속합니다."])
+        let rows = preview.rows
+        XCTAssertFalse(preview.update(revised, width: 270))
+        XCTAssertEqual(preview.rows, rows)
+
+        XCTAssertTrue(preview.update("… 같은 말을 합니다. 다시 말합니다. 계속합니다. 같은 말을 합니다.", width: 270))
+        XCTAssertEqual(Array(preview.rows.prefix(2)), Array(rows.suffix(2)))
+        XCTAssertEqual(preview.rows.last?.text, rows.first?.text)
+        XCTAssertNotEqual(preview.rows.last?.id, rows.first?.id)
+    }
+
+    func testKoreanRolloverShowsCorrectedPunctuationInPlace() {
+        var preview = RollingPreview()
+        let original = "그때 “다음 회의에서 설명합니다. 모두 동의합니다."
+        _ = preview.update(original, width: 270)
+        _ = preview.update(original + " 다시 확인합니다.", width: 270)
+        let previous = preview.rows
+
+        let corrected = "… “다음 회의에서, 설명합니다. 모두 동의합니다. 다시 확인합니다."
+        XCTAssertFalse(preview.update(corrected, width: 270))
+        XCTAssertEqual(preview.rows.map(\.id), previous.map(\.id))
+        XCTAssertEqual(preview.rows.first?.text, "그때 “다음 회의에서, 설명합니다.")
+        XCTAssertEqual(Array(preview.rows.suffix(2)), Array(previous.suffix(2)))
+    }
+
+    func testUnpunctuatedKoreanRolloverKeepsVisualWrapBounded() {
+        let original = "공백없이이어지는한국어받아쓰기미리보기를확인하면서새로운문장이아래줄에자연스럽게이어집니다"
+        let clipped = String(original.dropFirst(11))
+        var preview = RollingPreview()
+        _ = preview.update(original, width: 142)
+
+        let update = "… " + clipped + "한줄을더말하고있습니다"
+        XCTAssertTrue(preview.update(update, width: 142))
+        XCTAssertEqual(preview.rows.count, 3)
+        XCTAssertTrue((original + "한줄을더말하고있습니다").hasSuffix(preview.rows.map(\.text).joined()))
+        let rows = preview.rows
+        XCTAssertFalse(preview.update(update, width: 142))
+        XCTAssertEqual(preview.rows, rows)
+    }
+
+    func testRolloverMarkerAloneDoesNotAdvanceUnchangedText() {
+        var preview = RollingPreview()
+        let text = "첫 줄입니다. 다음 줄입니다."
+        _ = preview.update(text, width: 270)
+        let rows = preview.rows
+        XCTAssertFalse(preview.update("… " + text, width: 270))
+        XCTAssertEqual(preview.rows, rows)
+    }
+
     func testLatePunctuationRevisionDoesNotCreateAnExtraRow() {
         var preview = RollingPreview()
         _ = preview.update("이번 문장을 고칩니다. 그리고 계속", width: 280)
