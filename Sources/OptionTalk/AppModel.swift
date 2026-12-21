@@ -20,7 +20,8 @@ import OptionTalkCore
     private var buttonSession = false
     private var diagnosticButtonTarget: InsertionTarget?
     @Published private(set) var preview = ""
-    @Published var text = ""
+    @Published private(set) var finalTranscript: FinalTranscript?
+    var text: String { finalTranscript?.corrected ?? "" }
     @Published var busy = false
     @Published var recording = false
     @Published private(set) var inputLevel = 0
@@ -69,21 +70,27 @@ import OptionTalkCore
     private var machine = SessionMachine()
     private var preloadedSpeech: PreparedSpeech?
     private var speech: DictationSpeech?
-    private var target: InsertionTarget?
+    private var target: DictationInsertionTarget?
     private var work: Task<Void, Never>?
     private var timeout: Task<Void, Never>?
     private var timer: Timer?
     private var activationObserver: NSObjectProtocol?
     private var sleepObserver: NSObjectProtocol?
     private let sessionFixture: SessionFixtureConfiguration?
+    let dictionary: DictionaryStore
+    let pronunciation = PronunciationCapture()
+    var dictionaryIsKey: (() -> Bool)?
+    var openDictionary: ((DictionaryRoute) -> Void)?
     let keys = GlobalKeys()
     init(
         sessionFixture: SessionFixtureConfiguration? = nil,
+        dictionaryURL: URL? = nil,
         useNano: Bool = UserDefaults.standard.object(forKey: "useNano") as? Bool ?? true,
         saveNanoPreference: @escaping (Bool) -> Void = { UserDefaults.standard.set($0, forKey: "useNano") },
         loadNano: @escaping () async throws -> NanoSpeechRuntime? = { try await NanoSpeechRuntime.loadInstalled() }
     ) {
         self.sessionFixture = sessionFixture
+        dictionary = DictionaryStore(url: dictionaryURL)
         self.useNano = useNano
         self.saveNanoPreference = saveNanoPreference
         self.loadNano = loadNano
@@ -132,12 +139,13 @@ import OptionTalkCore
             Task { @MainActor in
                 guard let self else { return }
                 self.refreshPermissions(); self.keys.reconcile()
+                if self.pronunciation.state == .recording, !self.microphone { self.pronunciation.cancel() }
                 self.refreshInputLevel()
                 switch self.machine.phase {
                 case .preparing, .recording:
                     if !self.microphone || (!self.buttonSession && !self.inputMonitoring) { self.cancel("권한 변경으로 취소했습니다.") }
                 case .processing:
-                    _ = self.target?.validate()
+                    _ = self.target?.validate(text: "check")
                 case .idle: break
                 }
             }
@@ -147,7 +155,10 @@ import OptionTalkCore
             MainActor.assumeIsolated { self?.target?.invalidate() }
         }
         sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.cancel("잠자기로 취소했습니다.") }
+            Task { @MainActor in
+                self?.pronunciation.cancel()
+                self?.cancel("잠자기로 취소했습니다.")
+            }
         }
         Task { await checkModel(download: false) }
         updateNanoAvailability()
@@ -187,6 +198,7 @@ import OptionTalkCore
     private func configureKeyActions() {
         keys.onHold = { [weak self] down in
             guard let self, !self.buttonSession else { return }
+            if self.machine.id == nil, self.pronunciation.isActive || self.dictionaryIsKey?() == true { return }
             if down { self.begin() } else { self.release(captureTarget: self.sessionFixture?.pid != 0) }
         }
         keys.onMissedRelease = { [weak self] in
@@ -288,6 +300,7 @@ import OptionTalkCore
         if down { begin(fromButton: true) } else if buttonSession { release() }
     }
     private func begin(fromButton: Bool = false) {
+        guard !pronunciation.isActive, dictionaryIsKey?() != true else { return }
         PipelineDiagnostics.shared.record("SESSION_BEGIN", fields: ["trigger": fromButton ? "button" : "global", "side": shortcut.rawValue])
         trace("\(shortcut.label) 누름")
         guard !busy else { trace("기존 세션 처리 중 · 반복 누름 무시"); PipelineDiagnostics.shared.record("BLOCKED_BUSY"); return }
@@ -306,7 +319,7 @@ import OptionTalkCore
         }
         guard let id = machine.begin() else { return }
         buttonSession = fromButton
-        preview = ""; text = ""; error = false; busy = true; status = "마이크 준비 중…"
+        preview = ""; finalTranscript = nil; error = false; busy = true; status = "마이크 준비 중…"
         self.speech = speech
         timeout = Task { try? await Task.sleep(nanoseconds: 15_000_000_000); if !Task.isCancelled, self.machine.id == id { self.cancel("마이크 준비 시간이 초과됐습니다. 오디오 장치·모델을 확인해 주세요.") } }
         work = Task { [self] in
@@ -349,7 +362,11 @@ import OptionTalkCore
         var captureFailure: String?
         if captureTarget {
             do {
-                target = try InsertionTarget(expectedPID: sessionFixture?.pid)
+                if let capture = sessionFixture?.captureTarget {
+                    target = try capture()
+                } else {
+                    target = try InsertionTarget(expectedPID: sessionFixture?.pid)
+                }
                 PipelineDiagnostics.shared.record("RELEASE_TARGET_CAPTURED")
             } catch {
                 captureFailure = error.localizedDescription
@@ -364,8 +381,8 @@ import OptionTalkCore
             do {
                 let final = try await speech.finish()
                 guard machine.id == id else { return }
-                text = final
                 guard !final.isEmpty else { fail("인식된 음성이 없습니다.", id: id); return }
+                let transcript = publishFinalTranscript(final)
                 guard let target else {
                     fail("\(captureFailure ?? "입력 대상을 확인하지 못했습니다.") 패널에서 텍스트를 복사해 주세요.", id: id)
                     return
@@ -373,7 +390,7 @@ import OptionTalkCore
                 self.target = nil
                 defer { target.stopObserving() }
                 timeout?.cancel()
-                let result = try await target.insert(final, allowPaste: sessionFixture?.allowPaste ?? allowPaste)
+                let result = try await target.insert(transcript.corrected, allowPaste: sessionFixture?.allowPaste ?? allowPaste, forceSelectedTextForFixture: false)
                 PipelineDiagnostics.shared.record("INSERT_REQUEST_COMPLETED")
                 guard machine.id == id else { return }
                 _ = machine.finish(id); cancelResources(); status = result; error = false
@@ -384,12 +401,25 @@ import OptionTalkCore
     func cancel(_ reason: String = "취소했습니다.") {
         guard machine.id != nil else { return }
         PipelineDiagnostics.shared.record("SESSION_CANCELLED")
-        text = ""
+        finalTranscript = nil
         machine.cancel(); cancelResources(); status = reason; error = true; trace(reason)
     }
     func armSessionFixture() {
         precondition(sessionFixture != nil)
         configureKeyActions()
+    }
+    @discardableResult func publishFinalTranscript(_ raw: String) -> FinalTranscript {
+        let transcript = dictionary.index.apply(to: raw)
+        finalTranscript = transcript
+        return transcript
+    }
+
+    func startPronunciation() {
+        pronunciation.start(locale: locale) {
+            guard !busy else { throw TalkError("받아쓰기가 끝난 뒤 발음을 녹음해 주세요.") }
+            guard let activeNano else { throw TalkError("발음을 녹음하려면 설정에서 Cohere Nano를 켜고 모델을 준비해 주세요.") }
+            return NanoSpeechSession(runtime: activeNano, previewsEnabled: false)
+        }
     }
     private func cancelResources() {
         work?.cancel(); work = nil; timeout?.cancel(); timeout = nil
@@ -425,6 +455,7 @@ import OptionTalkCore
         trace(status)
     }
     func shutdown() {
+        pronunciation.cancel()
         nanoLoad?.cancel()
         nano = nil
         cancel()

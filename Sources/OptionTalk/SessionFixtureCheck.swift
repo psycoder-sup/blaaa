@@ -4,6 +4,7 @@ struct SessionFixtureConfiguration {
     let pid: pid_t
     let allowPaste: Bool
     let makeSpeech: @MainActor () -> DictationSpeech
+    var captureTarget: (@MainActor () throws -> DictationInsertionTarget)? = nil
 }
 
 @MainActor private final class FixtureSpeech: DictationSpeech {
