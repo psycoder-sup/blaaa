@@ -13,6 +13,10 @@ final class SessionTextView: NSTextView {
         writes += 1
         super.setAccessibilitySelectedText(accessibilitySelectedText)
     }
+    override func paste(_ sender: Any?) {
+        writes += 1
+        super.paste(sender)
+    }
 }
 
 final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
@@ -23,8 +27,14 @@ final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     private let baseline = "ab😀cd"
     private var lastCommand = "ready"
     private var monitoredWeb: Bool { mode == "session-web" || mode.hasPrefix("companion-web") }
+    private var visibleCompanion: Bool { mode.hasSuffix("-paste-fixture") }
     private var selectionEnd: Int { mode.hasPrefix("companion-") ? 2 : 4 }
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if visibleCompanion {
+            let report = URL(fileURLWithPath: CommandLine.arguments[2])
+            try? String(ProcessInfo.processInfo.processIdentifier)
+                .write(to: report.appendingPathExtension("pid"), atomically: true, encoding: .utf8)
+        }
         let main = NSMenu()
         let editItem = NSMenuItem()
         let edit = NSMenu(title: "Edit")
@@ -40,14 +50,14 @@ final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
             let web = WKWebView(frame: window.contentView!.bounds)
             web.navigationDelegate = self
             window.contentView = web
-            let field = ["web-secure", "companion-web-secure"].contains(mode) ? "<input id='field' type='password' value='ab😀cd'>" :
+            let field = (mode == "web-secure" || mode.hasPrefix("companion-web-secure")) ? "<input id='field' type='password' value='ab😀cd'>" :
                 mode == "web-area" ? "<textarea id='field'>ab😀cd</textarea>" :
                 mode == "web-rich" ? "<div id='field' contenteditable='true'>ab<b>😀</b>cd</div>" :
                 "<input id='field' value='ab😀cd'>"
             let alternate = monitoredWeb ? "<input id='alternate' value='ab😀cd'>" : ""
             web.loadHTMLString("<meta charset='utf-8'>" + field + alternate, baseURL: nil)
             show(web)
-        } else if mode == "session-native" || mode == "companion-native" {
+        } else if mode == "session-native" || mode.hasPrefix("companion-native") {
             let content = window.contentView!
             let text = SessionTextView(frame: NSRect(x: 20, y: 100, width: 440, height: 75))
             let alternate = SessionTextView(frame: NSRect(x: 20, y: 10, width: 440, height: 75))
@@ -61,7 +71,7 @@ final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
             self.alternate = alternate
             show(text)
             monitorSession { [weak self] command, respond in self?.updateNative(command, respond: respond) }
-        } else if mode == "companion-secure" {
+        } else if mode.hasPrefix("companion-secure") {
             let field = NSSecureTextField(frame: NSRect(x: 20, y: 120, width: 440, height: 30))
             field.stringValue = baseline
             window.contentView?.addSubview(field)
@@ -81,11 +91,15 @@ final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     }
 
     func show(_ responder: NSResponder) {
-        if !mode.hasPrefix("companion-") {
+        if !mode.hasPrefix("companion-") || visibleCompanion {
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
         }
         window.makeFirstResponder(responder)
+        if visibleCompanion, let webView = responder as? WKWebView {
+            // Initialize the fixture's remote accessibility subtree before checking the focused field.
+            _ = webView.accessibilityChildren()
+        }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -106,10 +120,13 @@ final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         """)
         if monitoredWeb {
             let end = selectionEnd
-            monitorSession { [weak webView] command, respond in
+            monitorSession { [weak self, weak webView] command, respond in
                 // Commands are restricted to fixed fixture mutations.
                 let mutation: String
                 switch command {
+                case "activate":
+                    if let webView, self?.visibleCompanion == true { self?.show(webView) }
+                    mutation = "field.focus(); field.setSelectionRange(2, \(end));"
                 case "move": mutation = "field.setSelectionRange(field.value.length, field.value.length);"
                 case "recreate":
                     mutation = "const replacement = field.cloneNode(); field.replaceWith(replacement); replacement.focus(); replacement.setSelectionRange(2, \(end));"
@@ -148,6 +165,8 @@ final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     private func updateNative(_ command: String, respond: (String) -> Void) {
         guard let text, let alternate else { return }
         switch command {
+        case "activate":
+            if visibleCompanion { show(text) }
         case "move": text.setSelectedRange(NSRange(location: text.string.utf16.count, length: 0))
         case "return-caret": text.setSelectedRange(NSRange(location: 2, length: 0))
         case "recreate":
@@ -191,7 +210,8 @@ final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
 }
 let app = NSApplication.shared
 let fixture = Fixture()
-app.setActivationPolicy(fixture.mode.hasPrefix("companion-") ? .prohibited : .regular)
+app.setActivationPolicy(fixture.mode.hasPrefix("companion-") &&
+                        !fixture.mode.hasSuffix("-paste-fixture") ? .prohibited : .regular)
 app.delegate = fixture
 app.run()
 withExtendedLifetime(fixture) {}

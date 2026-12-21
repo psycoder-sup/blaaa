@@ -2,6 +2,16 @@ import BlaaaCompanionLink
 import XCTest
 
 final class ProtocolTests: XCTestCase {
+    func testPasteOptionDecodesOnBothPeerVersions() throws {
+        enum OldMessage: Codable, Equatable { case stop(UInt64) }
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+        XCTAssertEqual(try decoder.decode(OldMessage.self, from:
+            encoder.encode(CompanionMessage.stop(1, compatibilityPaste: true))), .stop(1))
+        XCTAssertEqual(try decoder.decode(CompanionMessage.self, from:
+            encoder.encode(OldMessage.stop(1))), .stop(1))
+    }
+
     func testReleaseIsMonotonicAndSingleUse() {
         var gate = ReleaseGate()
         XCTAssertFalse(gate.consume(1))

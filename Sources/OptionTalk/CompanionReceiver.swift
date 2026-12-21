@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import BlaaaCompanionLink
 import Combine
 import Network
@@ -6,6 +7,10 @@ import Network
 @MainActor final class CompanionReceiver: ObservableObject {
     private let allowsInsertion: @MainActor () -> Bool
     private let captureCaret: @MainActor () -> CompanionTestEditor.Caret?
+    private let captureCompatibilityCaret: @MainActor () -> InsertionTarget?
+    private let permitsClipboardFallback: @MainActor () -> Bool
+    private let clipboard: @MainActor () -> NSPasteboard
+    private let secureInputEnabled: @MainActor () -> Bool
     private let store: any RememberedDeviceStore
     private var listener: NWListener?
     private var rememberedListener: NWListener?
@@ -17,7 +22,17 @@ import Network
     private var candidates: [UUID: CompanionChannel] = [:]
     private var peer: CompanionChannel?
     private var gate = ReleaseGate()
-    private var target: CompanionTestEditor.Caret?
+    private enum Target {
+        case editor(CompanionTestEditor.Caret)
+        case compatibility(InsertionTarget)
+    }
+    private var target: Target?
+    private var clipboardChange: Int?
+    private var releaseDeadline: ContinuousClock.Instant?
+    private var releaseGeneration: UInt64 = 0
+    private var targetGeneration: UInt64 = 0
+    private var pasteTask: Task<Void, Never>?
+    private var deliveringID: UInt64?
     private var expiration: Task<Void, Never>?
     private var workspaceObservers: [NSObjectProtocol] = []
 
@@ -29,10 +44,18 @@ import Network
     var hasRememberedPhone: Bool { remembered != nil }
 
     init(captureCaret: @escaping @MainActor () -> CompanionTestEditor.Caret? = { nil },
+         captureCompatibilityCaret: @escaping @MainActor () -> InsertionTarget? = { nil },
+         permitsClipboardFallback: @escaping @MainActor () -> Bool = { false },
+         clipboard: @escaping @MainActor () -> NSPasteboard = { .general },
+         secureInputEnabled: @escaping @MainActor () -> Bool = { IsSecureEventInputEnabled() },
          store: (any RememberedDeviceStore)? = nil,
          allowsInsertion: @escaping @MainActor () -> Bool) {
         self.store = store ?? KeychainRememberedDeviceStore()
         self.captureCaret = captureCaret
+        self.captureCompatibilityCaret = captureCompatibilityCaret
+        self.permitsClipboardFallback = permitsClipboardFallback
+        self.clipboard = clipboard
+        self.secureInputEnabled = secureInputEnabled
         self.allowsInsertion = allowsInsertion
         reloadRemembered()
     }
@@ -70,7 +93,7 @@ import Network
         let center = NSWorkspace.shared.notificationCenter
         workspaceObservers = [
             center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.invalidateCaret() }
+                MainActor.assumeIsolated { self?.invalidateTarget() }
             },
             center.addObserver(forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.stop() }
@@ -270,34 +293,113 @@ import Network
                 }
             }
             channel.close()
-        case .stop(let id):
+        case .stop(let id, let compatibilityPaste):
             guard gate.stop(id) else { return }
             invalidateCaret()
-            if allowsInsertion() { target = captureCaret() }
-            channel.send(.released(id, target != nil))
-            guard target != nil else { return }
+            guard enabled, allowsInsertion(), !secureInputEnabled() else {
+                channel.send(.released(id, false))
+                return
+            }
+            let deadline = ContinuousClock.now.advanced(by: .seconds(12))
+            if let editor = captureCaret() {
+                target = .editor(editor)
+            } else if compatibilityPaste == true, let external = captureCompatibilityCaret() {
+                target = .compatibility(external)
+            }
+            if compatibilityPaste == true && permitsClipboardFallback() {
+                clipboardChange = clipboard().changeCount
+            }
+            let accepted = target != nil || clipboardChange != nil
+            guard channel.send(.released(id, accepted)), accepted else {
+                invalidateCaret()
+                return
+            }
+            releaseDeadline = deadline
             expiration = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(12))
+                try? await Task.sleep(until: deadline, clock: .continuous)
                 if !Task.isCancelled { self?.invalidateCaret() }
             }
         case .cancel(let id):
-            if gate.consume(id) { invalidateCaret() }
+            if gate.consume(id) || deliveringID == id { invalidateCaret() }
         case .final(let id, let text):
             guard gate.consume(id) else { return }
-            expiration?.cancel()
-            expiration = nil
-            let destination = target
-            target = nil
-            let inserted = allowsInsertion() && destination?.insert(text) == true
-            channel.send(.receipt(id, inserted ? .inserted : .unsafe))
+            deliver(text, id: id, from: channel)
         default:
             channel.close()
         }
     }
 
     func invalidateCaret() {
+        releaseGeneration &+= 1
+        pasteTask?.cancel()
+        pasteTask = nil
+        deliveringID = nil
         expiration?.cancel()
         expiration = nil
+        releaseDeadline = nil
+        clipboardChange = nil
+        invalidateTarget()
+    }
+
+    private func invalidateTarget() {
+        targetGeneration &+= 1
+        if case .compatibility(let candidate) = target { candidate.stopObserving() }
         target = nil
+    }
+
+    private func deliver(_ text: String, id: UInt64, from channel: CompanionChannel) {
+        guard enabled, allowsInsertion(), !secureInputEnabled(), CompanionProtocol.canInsert(text),
+              let deadline = releaseDeadline, ContinuousClock.now < deadline else {
+            invalidateCaret()
+            channel.send(.receipt(id, .unsafe))
+            return
+        }
+        let destination = target
+        let change = clipboardChange
+        target = nil
+        clipboardChange = nil
+        releaseDeadline = nil
+        expiration?.cancel()
+        expiration = nil
+        let release = releaseGeneration
+        let capturedTarget = targetGeneration
+        if case .editor(let editor) = destination, editor.insert(text) {
+            channel.send(.receipt(id, .inserted))
+            return
+        }
+        deliveringID = id
+        pasteTask = Task { [weak self, weak channel] in
+            defer {
+                if case .compatibility(let candidate) = destination { candidate.stopObserving() }
+                if self?.releaseGeneration == release {
+                    self?.pasteTask = nil
+                    self?.deliveringID = nil
+                }
+            }
+            guard let self, let channel else { return }
+            let isLive = {
+                !Task.isCancelled && self.enabled && self.peer === channel && channel.ready &&
+                    self.releaseGeneration == release && self.allowsInsertion() &&
+                    !self.secureInputEnabled() && ContinuousClock.now < deadline
+            }
+            guard isLive() else { return }
+            let fallback = change.map { change in
+                ClipboardPaste.Fallback(changeAtRelease: change) { isLive() && self.permitsClipboardFallback() }
+            }
+            let result: Delivery
+            if case .compatibility(let candidate) = destination,
+               let delivery = try? await candidate.pasteCompanionText(text, isCurrent: {
+                   isLive() && self.targetGeneration == capturedTarget
+               }, fallback: fallback) {
+                result = delivery
+            } else if let fallback, ClipboardPaste.copy(text, on: self.clipboard(), fallback: fallback) {
+                result = .copiedToMacClipboard
+            } else {
+                result = .unsafe
+            }
+            if self.peer === channel, self.releaseGeneration == release, !Task.isCancelled {
+                channel.send(.receipt(id, result))
+            }
+        }
     }
 }

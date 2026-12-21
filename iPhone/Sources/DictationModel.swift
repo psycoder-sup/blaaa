@@ -32,7 +32,7 @@ import Foundation
             self.connection = status
             guard status != .connected else { return }
             self.release = nil
-            if self.phase == .sending { self.finish("Mac insertion couldn’t be confirmed. Copy the text if needed.") }
+            if self.phase == .sending { self.finish("Mac insertion couldn’t be confirmed. Check the Mac field before pasting.") }
             if self.phase == .finalizing, self.transcriptIsCurrent { self.deliverWhenReady() }
         }
         link.onRememberedChange = { [weak self] in
@@ -50,7 +50,7 @@ import Foundation
         defer { link.setForeground(active, enteringBackground: enteringBackground) }
         guard !active else { return }
         if phase == .sending {
-            finish("Mac insertion couldn’t be confirmed. Copy the text if needed.")
+            finish("Mac insertion couldn’t be confirmed. Check the Mac field before pasting.")
         } else if phase != .idle {
             cancel(reason: "Dictation cancelled when Blaaa left the foreground.")
         }
@@ -152,8 +152,9 @@ import Foundation
             guard phase == .sending, release?.id == id else { return }
             switch result {
             case .inserted: finish("Inserted on Mac.")
-            case .unsafe: finish("The Blaaa test caret changed or became unavailable. Copy the text below.")
-            case .unconfirmed: finish("Mac insertion couldn’t be confirmed. Copy the text if needed.")
+            case .copiedToMacClipboard: finish("Copied to Mac clipboard.")
+            case .unsafe: finish("The Mac caret changed or became unavailable. Copy the text below.")
+            case .unconfirmed: finish("Mac insertion couldn’t be confirmed. Check the Mac field before pasting.")
             }
         default:
             break
@@ -168,7 +169,7 @@ import Foundation
         }
         guard let accepted = release.accepted else { return }
         guard accepted else {
-            finish("Auto-insert needs an active caret in the Blaaa test field. Copy the text below.")
+            finish("The Mac didn’t find an available text caret. Copy the text below.")
             return
         }
         guard link.send(.final(release.id, transcript)) else {
@@ -177,7 +178,7 @@ import Foundation
         }
         self.release?.sentFinal = true
         phase = .sending
-        armDeadline(.seconds(5)) { $0.finish("Mac insertion couldn’t be confirmed. Copy the text if needed.") }
+        armDeadline(.seconds(5)) { $0.finish("Mac insertion couldn’t be confirmed. Check the Mac field before pasting.") }
     }
 
     private func armDeadline(_ duration: Duration, action: @escaping (DictationModel) -> Void) {

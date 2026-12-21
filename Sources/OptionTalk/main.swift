@@ -13,6 +13,15 @@ import BlaaaCompanionLink
     var statusItem: NSStatusItem!
     private(set) lazy var companion = CompanionReceiver(
         captureCaret: { [weak self] in self?.testEditor?.captureCompanionCaret() },
+        captureCompatibilityCaret: {
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
+                return nil
+            }
+            guard let target = try? InsertionTarget(requireCollapsedCaret: true) else { return nil }
+            guard target.validate() else { target.stopObserving(); return nil }
+            return target
+        },
+        permitsClipboardFallback: { AX.allowsCompanionClipboardFallback() },
         allowsInsertion: { [weak self] in self?.model.busy == false }
     )
     private var companionSubscription: AnyCancellable?

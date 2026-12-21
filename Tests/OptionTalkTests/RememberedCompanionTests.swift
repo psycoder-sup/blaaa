@@ -1,3 +1,4 @@
+import AppKit
 @testable import BlaaaCompanionLink
 import Network
 @testable import OptionTalk
@@ -52,8 +53,12 @@ import XCTest
         let link: PhoneLink
         let code: PairingCode
 
-        init() throws {
-            receiver = CompanionReceiver(store: mac) { false }
+        init(clipboard: NSPasteboard? = nil,
+             canCopy: @escaping @MainActor () -> Bool = { false },
+             isSecure: @escaping @MainActor () -> Bool = { false }) throws {
+            receiver = CompanionReceiver(permitsClipboardFallback: canCopy,
+                                         clipboard: { clipboard ?? .general }, secureInputEnabled: isSecure,
+                                         store: mac) { clipboard != nil }
             link = PhoneLink(store: phone, attemptLimit: .seconds(2), browse: discovery.browse)
             code = try PairingCode.generate()
         }
@@ -122,6 +127,67 @@ import XCTest
         f.discovery.find(port: port)
         try await waitUntil { restartedPhone.status == .connected }
         XCTAssertEqual(f.discovery.names.last, enrolled.serviceName)
+    }
+
+    func testAuthenticatedClipboardOnlyFallbackRespectsReleaseAndNewerCopy() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.clearContents()
+        board.setString("original", forType: .string)
+        var ordinaryField = true
+        var secureInput = false
+        let f = try Fixture(clipboard: board, canCopy: { ordinaryField }, isSecure: { secureInput })
+        defer { f.link.disconnect(); f.receiver.stop() }
+        try await pair(f, remember: false)
+        var messages: [CompanionMessage] = []
+        f.link.onMessage = { messages.append($0) }
+
+        let first = try XCTUnwrap(f.link.markRelease())
+        XCTAssertFalse(f.link.send(.final(first, "test")))
+        try await waitUntil { messages.last == .released(first, true) }
+        XCTAssertTrue(f.link.send(.final(first, "test")))
+        XCTAssertFalse(f.link.send(.final(first, "duplicate")))
+        try await waitUntil { messages.last == .receipt(first, .copiedToMacClipboard) }
+        XCTAssertEqual(board.string(forType: .string), "test")
+
+        let second = try XCTUnwrap(f.link.markRelease())
+        try await waitUntil { messages.last == .released(second, true) }
+        board.clearContents()
+        board.setString("independent copy", forType: .string)
+        XCTAssertTrue(f.link.send(.final(second, "must not overwrite")))
+        try await waitUntil { messages.last == .receipt(second, .unsafe) }
+        XCTAssertEqual(board.string(forType: .string), "independent copy")
+
+        let third = try XCTUnwrap(f.link.markRelease())
+        try await waitUntil { messages.last == .released(third, true) }
+        ordinaryField = false
+        XCTAssertTrue(f.link.send(.final(third, "sensitive field")))
+        try await waitUntil { messages.last == .receipt(third, .unsafe) }
+        XCTAssertEqual(board.string(forType: .string), "independent copy")
+        let fourth = try XCTUnwrap(f.link.markRelease())
+        try await waitUntil { messages.last == .released(fourth, false) }
+        XCTAssertFalse(f.link.send(.final(fourth, "sensitive release")))
+
+        ordinaryField = true
+        secureInput = true
+        let secureRelease = try XCTUnwrap(f.link.markRelease())
+        try await waitUntil { messages.last == .released(secureRelease, false) }
+        XCTAssertFalse(f.link.send(.final(secureRelease, "secure input")))
+        secureInput = false
+        let fifth = try XCTUnwrap(f.link.markRelease())
+        try await waitUntil { messages.last == .released(fifth, true) }
+        f.link.setForeground(false, enteringBackground: true)
+        XCTAssertFalse(f.link.send(.final(fifth, "stale")))
+        try await waitUntil { f.receiver.status == "Ready to pair" }
+        try await pair(f, remember: false)
+        XCTAssertFalse(f.link.send(.final(fifth, "stale")))
+        XCTAssertEqual(board.string(forType: .string), "independent copy")
+
+        let sixth = try XCTUnwrap(f.link.markRelease())
+        try await waitUntil { messages.last == .released(sixth, true) }
+        XCTAssertTrue(f.link.send(.cancel(sixth)))
+        XCTAssertFalse(f.link.send(.final(sixth, "cancelled")))
+        XCTAssertEqual(board.string(forType: .string), "independent copy")
     }
 
     func testUnavailableAndSpoofedRememberedEndpointFailWithinBound() async throws {

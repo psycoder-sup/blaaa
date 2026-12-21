@@ -21,10 +21,23 @@ if [[ "$mode" == companion-* ]]; then
         secure) mode=companion-secure ;;
         web|web-move|web-focus|web-recreate) mode=companion-web ;;
         web-secure) mode=companion-web-secure ;;
+        paste-native|paste-native-move) mode=companion-native-paste-fixture ;;
+        paste-web|paste-web-move) mode=companion-web-paste-fixture ;;
+        paste-secure) mode=companion-secure-paste-fixture ;;
+        paste-web-secure) mode=companion-web-secure-paste-fixture ;;
         *) print -u2 "Unknown companion fixture: $scenario"; exit 1 ;;
     esac
-    "$fixture/Contents/MacOS/OptionTalkAXFixture" "$mode" "$report" &
-    fixture_pid=$!
+    if [[ "$scenario" == paste-* ]]; then
+        open -n -a "$fixture" --args "$mode" "$report"
+        for _ in {1..50}; do
+            if [[ -s "$report.pid" ]]; then fixture_pid=$(<"$report.pid"); break; fi
+            sleep 0.1
+        done
+        [[ "$fixture_pid" == <-> ]] || { print -u2 "Synthetic editor did not start."; exit 1; }
+    else
+        "$fixture/Contents/MacOS/OptionTalkAXFixture" "$mode" "$report" &
+        fixture_pid=$!
+    fi
     "$tester" --companion-fixture "$fixture_pid" "$report" "$scenario"
     exit
 fi
