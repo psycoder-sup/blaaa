@@ -3,7 +3,8 @@ import AppKit
 struct SessionFixtureConfiguration {
     let pid: pid_t
     let allowPaste: Bool
-    let speech: DictationSpeech
+    let makeSpeech: @MainActor () -> DictationSpeech
+    var captureTarget: (@MainActor () throws -> DictationInsertionTarget)? = nil
 }
 
 @MainActor private final class FixtureSpeech: DictationSpeech {
@@ -11,8 +12,11 @@ struct SessionFixtureConfiguration {
     var finalized = false
     private(set) var finishCount = 0
     private(set) var inputEnded = false
+    let inputLevel = 0
+    private var update: ((String) -> Void)?
 
     func start(locale: String, preloaded: PreparedSpeech?, onFailure: @escaping (String) -> Void, update: @escaping (String) -> Void) async throws {
+        self.update = update
         update("한")
     }
 
@@ -21,6 +25,7 @@ struct SessionFixtureConfiguration {
     func finish() async throws -> String {
         guard inputEnded else { throw TalkError("Finalization began while input was open") }
         finishCount += 1
+        update?("늦은 미리보기")
         while !finalized { try await Task.sleep(for: .milliseconds(20)) }
         return Self.transcript
     }
@@ -37,7 +42,7 @@ struct SessionFixtureConfiguration {
             return false
         }
         let speech = FixtureSpeech()
-        let model = AppModel(sessionFixture: SessionFixtureConfiguration(pid: pid, allowPaste: web, speech: speech))
+        let model = AppModel(sessionFixture: SessionFixtureConfiguration(pid: pid, allowPaste: web, makeSpeech: { speech }))
         model.armSessionFixture()
         defer { model.shutdown() }
         let button = scenario.hasPrefix("button-")
@@ -77,13 +82,14 @@ struct SessionFixtureConfiguration {
                 snapshot(report)?.first == "ready" && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
             }
             trigger(true)
-            try await wait("recording") { model.recording && model.text == "한" }
+            try await wait("recording") { model.recording && model.preview == "한" && model.text.isEmpty }
             if let beforeRelease { try await mutate(beforeRelease) }
             guard model.recording, !speech.inputEnded else { throw TalkError("Recording did not survive the hold") }
             if change == "missed-release" { model.keys.onMissedRelease?() }
             else { trigger(false) }
             guard speech.inputEnded else { throw TalkError("Input did not end on release") }
             try await wait("finalization") { speech.finishCount == 1 }
+            guard model.preview.isEmpty, model.text.isEmpty else { throw TalkError("Late partial escaped the recording phase") }
             if let duringFinalization { try await mutate(duringFinalization) }
             if change == "cancel" { model.keys.receive(type: .keyDown, code: 53, flags: 0) }
             speech.finalized = true
