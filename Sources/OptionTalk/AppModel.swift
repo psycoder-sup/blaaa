@@ -22,8 +22,23 @@ import OptionTalkCore
     @Published private(set) var preview = ""
     @Published private(set) var finalTranscript: FinalTranscript?
     var text: String { finalTranscript?.corrected ?? "" }
-    @Published var busy = false
-    @Published var recording = false
+    @Published private(set) var machine = SessionMachine() {
+        didSet {
+            guard oldValue.phase != machine.phase else { return }
+            switch (oldValue.phase, machine.phase) {
+            case (_, .preparing): recordingCue(nil)
+            case (.preparing, .recording): recordingCue(.start)
+            case (.recording, .processing), (.recording, .idle): recordingCue(error ? nil : .stop)
+            default: break
+            }
+        }
+    }
+    var busy: Bool { machine.phase != .idle || runningAudioFixture }
+    var recording: Bool {
+        if case .recording = machine.phase { return true }
+        return false
+    }
+    @Published private var runningAudioFixture = false
     @Published private(set) var inputLevel = 0
     @Published var error = false
     @Published var expanded = false
@@ -67,13 +82,14 @@ import OptionTalkCore
     @Published var microphone = false
     @Published var accessibility = false
     @Published var inputMonitoring = false
-    private var machine = SessionMachine()
+    private let recordingCue: (RecordingCue?) -> Void
     private var preloadedSpeech: PreparedSpeech?
     private var speech: DictationSpeech?
     private var target: DictationInsertionTarget?
     private var work: Task<Void, Never>?
     private var timeout: Task<Void, Never>?
     private var timer: Timer?
+    private var meterTimer: Timer?
     private var activationObserver: NSObjectProtocol?
     private var sleepObserver: NSObjectProtocol?
     private let sessionFixture: SessionFixtureConfiguration?
@@ -87,13 +103,15 @@ import OptionTalkCore
         dictionaryURL: URL? = nil,
         useNano: Bool = UserDefaults.standard.object(forKey: "useNano") as? Bool ?? true,
         saveNanoPreference: @escaping (Bool) -> Void = { UserDefaults.standard.set($0, forKey: "useNano") },
-        loadNano: @escaping () async throws -> NanoSpeechRuntime? = { try await NanoSpeechRuntime.loadInstalled() }
+        loadNano: @escaping () async throws -> NanoSpeechRuntime? = { try await NanoSpeechRuntime.loadInstalled() },
+        recordingCue: ((RecordingCue?) -> Void)? = nil
     ) {
         self.sessionFixture = sessionFixture
         dictionary = DictionaryStore(url: dictionaryURL)
         self.useNano = useNano
         self.saveNanoPreference = saveNanoPreference
         self.loadNano = loadNano
+        self.recordingCue = recordingCue ?? (sessionFixture == nil ? RecordingCuePlayer().update : { _ in })
         nanoStatus = useNano ? "Cohere Nano · 모델 확인 중…" : "Cohere Nano · 꺼짐"
     }
     var showTestField: (() -> Void)?
@@ -140,7 +158,6 @@ import OptionTalkCore
                 guard let self else { return }
                 self.refreshPermissions(); self.keys.reconcile()
                 if self.pronunciation.state == .recording, !self.microphone { self.pronunciation.cancel() }
-                self.refreshInputLevel()
                 switch self.machine.phase {
                 case .preparing, .recording:
                     if !self.microphone || (!self.buttonSession && !self.inputMonitoring) { self.cancel("권한 변경으로 취소했습니다.") }
@@ -319,7 +336,7 @@ import OptionTalkCore
         }
         guard let id = machine.begin() else { return }
         buttonSession = fromButton
-        preview = ""; finalTranscript = nil; error = false; busy = true; status = "마이크 준비 중…"
+        preview = ""; finalTranscript = nil; error = false; status = "마이크 준비 중…"
         self.speech = speech
         timeout = Task { try? await Task.sleep(nanoseconds: 15_000_000_000); if !Task.isCancelled, self.machine.id == id { self.cancel("마이크 준비 시간이 초과됐습니다. 오디오 장치·모델을 확인해 주세요.") } }
         work = Task { [self] in
@@ -340,7 +357,8 @@ import OptionTalkCore
                 }
                 timeout?.cancel(); trace("마이크 시작 완료 · 녹음 중")
                 PipelineDiagnostics.shared.record("SESSION_RECORDING")
-                recording = true; status = "듣고 있어요 · 놓는 시점의 커서에 입력 · Esc 취소"
+                status = "듣고 있어요 · 놓는 시점의 커서에 입력 · Esc 취소"
+                if sessionFixture == nil { startMeter() }
                 timeout = Task { try? await Task.sleep(nanoseconds: 120_000_000_000); if !Task.isCancelled, self.machine.id == id { self.cancel("2분 제한으로 취소했습니다.") } }
             } catch { if machine.id == id { fail(error.localizedDescription, id: id) } }
         }
@@ -350,14 +368,16 @@ import OptionTalkCore
         trace("\(shortcut.label) 해제")
         let wasPreparing: Bool
         if case .preparing = machine.phase { wasPreparing = true } else { wasPreparing = false }
-        guard let id = machine.release(), let speech else {
-            if wasPreparing {
-                PipelineDiagnostics.shared.record("RELEASE_BEFORE_AUDIO_READY")
-                cancelResources(); status = "마이크 준비 중 놓아 취소했습니다. ‘듣고 있어요’까지 길게 눌러 주세요."; error = true; trace(status)
-            }
+        if wasPreparing {
+            PipelineDiagnostics.shared.record("RELEASE_BEFORE_AUDIO_READY")
+            cancelResources()
+            _ = machine.release()
+            status = "마이크 준비 중 놓아 취소했습니다. ‘듣고 있어요’까지 길게 눌러 주세요."; error = true; trace(status)
             return
         }
+        guard recording, let speech else { return }
         speech.endInput()
+        guard let id = machine.release() else { return }
         // The trigger release chooses the only candidate destination, before speech finalization suspends.
         var captureFailure: String?
         if captureTarget {
@@ -375,7 +395,7 @@ import OptionTalkCore
         } else {
             captureFailure = "키를 놓은 시점의 입력 대상을 확인하지 못했습니다."
         }
-        recording = false; inputLevel = 0; preview = ""; status = "최종 문장 정리 중…"; timeout?.cancel()
+        stopMeter(); preview = ""; status = "최종 문장 정리 중…"; timeout?.cancel()
         timeout = Task { try? await Task.sleep(nanoseconds: 15_000_000_000); if !Task.isCancelled, self.machine.id == id { self.cancel("처리 시간이 초과되어 취소했습니다.") } }
         work = Task {
             do {
@@ -397,12 +417,18 @@ import OptionTalkCore
             } catch { if machine.id == id { fail(error.localizedDescription, id: id) } }
         }
     }
-    private func fail(_ message: String, id: UUID) { guard machine.finish(id) else { return }; PipelineDiagnostics.shared.record("SESSION_FAILED"); cancelResources(); status = message; error = true; trace(message) }
+    private func fail(_ message: String, id: UUID) {
+        guard machine.id == id else { return }
+        PipelineDiagnostics.shared.record("SESSION_FAILED")
+        cancelResources()
+        status = message; error = true; trace(message)
+        _ = machine.finish(id)
+    }
     func cancel(_ reason: String = "취소했습니다.") {
         guard machine.id != nil else { return }
         PipelineDiagnostics.shared.record("SESSION_CANCELLED")
         finalTranscript = nil
-        machine.cancel(); cancelResources(); status = reason; error = true; trace(reason)
+        cancelResources(); machine.cancel(); status = reason; error = true; trace(reason)
     }
     func armSessionFixture() {
         precondition(sessionFixture != nil)
@@ -418,18 +444,31 @@ import OptionTalkCore
         pronunciation.start(locale: locale) {
             guard !busy else { throw TalkError("받아쓰기가 끝난 뒤 발음을 녹음해 주세요.") }
             guard let activeNano else { throw TalkError("발음을 녹음하려면 설정에서 Cohere Nano를 켜고 모델을 준비해 주세요.") }
+            recordingCue(nil)
             return NanoSpeechSession(runtime: activeNano, previewsEnabled: false)
         }
+    }
+    private func startMeter() {
+        refreshInputLevel()
+        let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshInputLevel() }
+        }
+        meterTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+    private func stopMeter() {
+        meterTimer?.invalidate(); meterTimer = nil
+        if inputLevel != 0 { inputLevel = 0 }
     }
     private func cancelResources() {
         work?.cancel(); work = nil; timeout?.cancel(); timeout = nil
         speech?.cancel(); speech = nil; target?.stopObserving(); target = nil
-        busy = false; recording = false; inputLevel = 0; preview = ""
+        stopMeter(); preview = ""
         buttonSession = false
     }
     func runAudioFixture(_ url: URL) async {
         guard !busy else { return }
-        busy = true; defer { busy = false }
+        runningAudioFixture = true; defer { runningAudioFixture = false }
         do {
             let fixtureLocale = "ko-KR"
             let cold = CommandLine.arguments.contains("--fixture-cold")
@@ -459,6 +498,7 @@ import OptionTalkCore
         nanoLoad?.cancel()
         nano = nil
         cancel()
+        recordingCue(nil)
         keys.stop()
         timer?.invalidate()
     }

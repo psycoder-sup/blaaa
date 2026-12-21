@@ -12,13 +12,17 @@ struct OverlayView: View {
     let updateChipState: (String) -> Void
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    private let forceReduceMotion: Bool
+    private var reduceMotion: Bool { systemReduceMotion || forceReduceMotion }
     @State private var showPermissionDiagnostic = false
     @State private var rawTranscriptID: UUID?
-    private static let recordingGrowth: [CGFloat] = [1.5, 4.5, 7, 3.5, 2]
+    @State private var meterLevel: CGFloat = 0
+    private static let recordingGrowth: [CGFloat] = [3, 7, 11, 15, 11, 7, 3]
 
     init(model: AppModel, companionControls: CompanionControls, size: CGSize, compactLayout: CompactPanelLayout? = nil,
-         resetPosition: @escaping () -> Void, updateChipState: @escaping (String) -> Void = { _ in }) {
+         resetPosition: @escaping () -> Void, updateChipState: @escaping (String) -> Void = { _ in },
+         forceReduceMotion: Bool = false) {
         self.model = model
         dictionary = model.dictionary
         self.companionControls = companionControls
@@ -26,6 +30,7 @@ struct OverlayView: View {
         self.compactLayout = compactLayout
         self.resetPosition = resetPosition
         self.updateChipState = updateChipState
+        self.forceReduceMotion = forceReduceMotion
     }
 
     private var recordingColors: (ring: Color, dots: Color) {
@@ -42,6 +47,7 @@ struct OverlayView: View {
     }
 
     private var chipState: String {
+        if case .preparing = model.machine.phase { return "마이크 준비 중" }
         if model.recording { return "듣는 중" }
         if model.busy { return model.text.isEmpty ? "처리 중" : "정리 중" }
         if !model.text.isEmpty { return "텍스트 보기" }
@@ -54,13 +60,35 @@ struct OverlayView: View {
     }
 
     var body: some View {
+        panelContent.overlayPreferenceValue(VoiceParticleAnchors.self) { anchors in
+            if let id = model.machine.id, !reduceMotion {
+                GeometryReader { geometry in
+                    let tips = anchors.tips.sorted { $0.key < $1.key }.map {
+                        let rect = geometry[$0.value]
+                        return CGPoint(x: rect.midX, y: rect.minY)
+                    }
+                    let lines = anchors.lines.mapValues { geometry[$0] }
+                    let target = lines.keys.max().flatMap { row in
+                        lines[row].map { VoiceParticleFlight.Target(line: row, point: CGPoint(x: $0.maxX + 4, y: $0.midY)) }
+                    }
+                    VoiceParticleCanvas(level: model.recording ? AudioMeter.displayLevel(model.inputLevel) : 0,
+                                        tips: tips, lines: Array(lines.values), target: target)
+                        .id(id)
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var panelContent: some View {
         if model.expanded {
             expandedPanel
         } else if let layout = compactLayout {
             ZStack(alignment: .topLeading) {
                 if model.showsLivePreview, let preview = layout.preview {
-                    livePreview
-                        .frame(width: preview.width, height: preview.height)
+                    livePreview(width: preview.width)
                         .position(x: preview.midX - layout.frame.minX, y: layout.frame.maxY - preview.midY)
                 }
                 meter
@@ -72,19 +100,10 @@ struct OverlayView: View {
     }
 
     @ViewBuilder
-    private var livePreview: some View {
-        let text = model.preview
-        let visible = text.count > 84 ? "… " + String(text.suffix(84)) : text
-        let label = Text(visible)
-            .font(.system(size: 14, weight: .medium))
+    private func livePreview(width: CGFloat) -> some View {
+        let label = RollingPreviewLines(text: model.preview, width: max(1, width - 24), reduceMotion: reduceMotion)
             .foregroundStyle(colorScheme == .dark ? Color.white : Color.black)
-            .lineLimit(2)
-            .truncationMode(.head)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
-            .accessibilityIdentifier("OptionTalkLivePreview")
-            .accessibilityLabel(text)
+            .frame(width: width, height: CompactPanelLayout.previewHeight)
         if reduceTransparency {
             label.background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
         } else {
@@ -120,25 +139,27 @@ struct OverlayView: View {
     }
 
     private var chipContent: some View {
-        let level = model.recording && !reduceMotion ? CGFloat(model.inputLevel) / CGFloat(AudioMeter.maximumLevel) : 0
+        let level = model.recording && !reduceMotion ? AudioMeter.displayLevel(model.inputLevel) : 0
         let dots = HStack(spacing: 0) {
             ForEach(Self.recordingGrowth.indices, id: \.self) { index in
-                let height = 4.5 + level * Self.recordingGrowth[index]
+                let height = 4 + meterLevel * Self.recordingGrowth[index]
                 Capsule(style: .circular)
-                    .frame(width: 4.5, height: height)
-                    .frame(width: 11, height: 12)
+                    .frame(width: 4, height: height)
+                    .anchorPreference(key: VoiceParticleAnchors.self, value: .bounds) { anchor in
+                        VoiceParticleAnchors.Value(tips: model.recording && !reduceMotion ? [index: anchor] : [:])
+                    }
+                    .frame(width: 8, height: 19)
             }
         }
-        return Group {
-            if model.recording {
-                dots.foregroundStyle(recordingColors.dots)
-            } else {
-                dots.foregroundStyle(.primary)
-            }
-        }
+        return dots
+        .foregroundStyle(model.recording ? recordingColors.dots : Color.primary)
         .frame(width: compactLayout?.chip.width ?? min(size.width, CompactPanelLayout.chipSize.width),
                height: compactLayout?.chip.height ?? CompactPanelLayout.chipSize.height)
-        .animation(reduceMotion || !model.recording ? nil : .easeOut(duration: 0.12), value: level)
+        .onChange(of: level, initial: true) { previous, current in
+            let animation: Animation? = reduceMotion || !model.recording ? nil :
+                .easeOut(duration: current > previous ? 0.045 : 0.18)
+            withAnimation(animation) { meterLevel = current }
+        }
         .accessibilityHidden(true)
     }
 
@@ -147,10 +168,10 @@ struct OverlayView: View {
             HoldToTalkButton { model.holdButton($0) }
                 .frame(height: 34)
                 .help("누르고 있는 동안 녹음합니다. 놓는 순간의 입력 커서를 사용합니다.")
-            if model.recording {
+            if model.machine.phase != .idle {
                 HStack(spacing: 6) {
                     meter.accessibilityHidden(true)
-                    if model.showsLivePreview { livePreview }
+                    if model.showsLivePreview { livePreview(width: size.width - CompactPanelLayout.chipSize.width - 26) }
                 }
             }
             companionControls

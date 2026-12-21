@@ -5,11 +5,19 @@ import OptionTalkCore
 import SwiftUI
 
 final class OverlayPanel: NSPanel {
+    typealias CaretLookup = (@escaping @MainActor (CaretGeometry.Bounds?) -> Void) -> Void
+    private enum Placement {
+        case resolving(UUID)
+        case fixed(UUID, CaretGeometry.Bounds?)
+    }
+
     private static let positionKey = "overlayPanelBottomAnchor"
     private static let expandedSize = CGSize(width: 306, height: 500)
     private let positionDefaults: UserDefaults?
     private let model: AppModel
     private let companionControls: CompanionControls
+    private let lookupCaret: CaretLookup?
+    private let shouldReduceMotion: () -> Bool
     private let host: NSHostingView<OverlayView>
     private let chip = PanelDragRegion.Surface()
     private var resizeSubscription: AnyCancellable?
@@ -19,15 +27,22 @@ final class OverlayPanel: NSPanel {
     private var anchor: PanelAnchor?
     private var defaultDisplay = NSScreen.main?.panelDisplayID
     private var dragOrigin: (mouse: NSPoint, window: NSPoint)?
+    private var presented = false
+    private var visibilityRevision = 0
+    private var placement: Placement?
     fileprivate static let dragThreshold: CGFloat = 3
 
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
-    init(model: AppModel, companionControls: CompanionControls, positionDefaults: UserDefaults? = .standard) {
+    init(model: AppModel, companionControls: CompanionControls, positionDefaults: UserDefaults? = .standard,
+         lookupCaret: CaretLookup? = nil,
+         shouldReduceMotion: @escaping () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }) {
         self.positionDefaults = positionDefaults
         self.model = model
         self.companionControls = companionControls
+        self.lookupCaret = lookupCaret
+        self.shouldReduceMotion = shouldReduceMotion
         host = NSHostingView(rootView: OverlayView(model: model, companionControls: companionControls, size: CompactPanelLayout.chipSize, resetPosition: {}))
         if let data = positionDefaults?.data(forKey: Self.positionKey) {
             anchor = try? JSONDecoder().decode(PanelAnchor.self, from: data)
@@ -40,6 +55,7 @@ final class OverlayPanel: NSPanel {
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         isOpaque = false
         backgroundColor = .clear
+        ignoresMouseEvents = true
         // The chip's glass supplies its own edge. A window shadow adds a dark rim.
         hasShadow = model.expanded
         isMovableByWindowBackground = false
@@ -54,7 +70,7 @@ final class OverlayPanel: NSPanel {
         content.addSubview(chip)
         contentView = content
         resizeSubscription = model.$expanded.removeDuplicates()
-            .combineLatest(model.$recording.removeDuplicates(), model.$preview.map(\.isEmpty).removeDuplicates())
+            .combineLatest(model.$machine.map(\.phase).removeDuplicates(), model.$preview.map(\.isEmpty).removeDuplicates())
             .sink { [weak self] _ in
                 DispatchQueue.main.async { self?.fitOnScreen() }
             }
@@ -62,6 +78,8 @@ final class OverlayPanel: NSPanel {
 
     func fitOnScreen() {
         guard dragOrigin == nil, let primary = NSScreen.screens.first else { return }
+        resolvePlacement()
+        if case .resolving = placement, !model.expanded { return }
         if hasShadow != model.expanded {
             hasShadow = model.expanded
         }
@@ -74,9 +92,14 @@ final class OverlayPanel: NSPanel {
             bottomCenter: CGPoint(x: visible.midX, y: visible.minY + 16),
             visibleFrame: visible
         )
-        let compact = model.expanded ? nil : CompactPanelLayout(
-            anchor: position, visible: visible, showsPreview: model.showsLivePreview
-        )
+        let previewSpace: Bool
+        if case .processing = model.machine.phase {
+            previewSpace = compactLayout?.preview != nil
+        } else {
+            previewSpace = model.showsLivePreview
+        }
+        let compact = model.expanded ? nil : caretLayout(previewSpace: previewSpace) ??
+            CompactPanelLayout(anchor: position, visible: visible, showsPreview: previewSpace)
         let targetFrame = compact?.frame ?? position.frame(size: Self.expandedSize, in: visible)
         let anchoredRect = compact?.chip ?? targetFrame
         anchorOffset = CGPoint(x: anchoredRect.midX - targetFrame.minX, y: anchoredRect.minY - targetFrame.minY)
@@ -92,11 +115,73 @@ final class OverlayPanel: NSPanel {
         if let compact {
             chip.frame = compact.chip.offsetBy(dx: -targetFrame.minX, dy: -targetFrame.minY)
         }
+        updateVisibility()
+    }
+
+    private func resolvePlacement() {
+        guard let id = model.machine.id else {
+            if case .resolving = placement { placement = nil }
+            if !isVisible { placement = nil }
+            return
+        }
+        switch placement {
+        case .resolving(id), .fixed(id, _): return
+        default: break
+        }
+        guard let lookupCaret, !model.expanded else { placement = .fixed(id, nil); return }
+        placement = .resolving(id)
+        let complete: @MainActor (CaretGeometry.Bounds?) -> Void = { [weak self] bounds in
+            guard let self, case .resolving(id) = placement, model.machine.id == id else { return }
+            placement = .fixed(id, bounds)
+            fitOnScreen()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + CaretGeometry.budget) { complete(nil) }
+        lookupCaret(complete)
+    }
+
+    private func caretLayout(previewSpace: Bool) -> CompactPanelLayout? {
+        guard case .fixed(_, let bounds?) = placement else { return nil }
+        for target in [bounds.caret, bounds.field].compactMap({ $0 }) {
+            let center = CGPoint(x: target.midX, y: target.midY)
+            guard let screen = NSScreen.screens.first(where: { $0.visibleFrame.contains(center) }),
+                  let layout = CompactPanelLayout(target: target, display: screen.panelDisplayID,
+                                                  visible: screen.visibleFrame, showsPreview: previewSpace)
+            else { continue }
+            return layout
+        }
+        return nil
+    }
+
+    private func updateVisibility() {
+        let show = model.expanded || model.machine.phase != .idle || chip.isTracking
+        guard show != presented else { return }
+        presented = show
+        visibilityRevision += 1
+        let revision = visibilityRevision
+        ignoresMouseEvents = !show
+        let reduceMotion = shouldReduceMotion()
+        if show && !isVisible {
+            alphaValue = reduceMotion ? 1 : 0
+            orderFrontRegardless()
+        }
+        if reduceMotion {
+            alphaValue = show ? 1 : 0
+            if !show { orderOut(nil) }
+            return
+        }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = show ? 0.09 : 0.16
+            animator().alphaValue = show ? 1 : 0
+        } completionHandler: { [weak self] in
+            guard let self, !show, visibilityRevision == revision else { return }
+            orderOut(nil)
+        }
     }
 
     func resetPosition() {
         defaultDisplay = (screen ?? NSScreen.main)?.panelDisplayID
         anchor = nil
+        placement = model.machine.id.map { .fixed($0, nil) }
         positionDefaults?.removeObject(forKey: Self.positionKey)
         fitOnScreen()
     }
@@ -125,6 +210,7 @@ final class OverlayPanel: NSPanel {
                 CompactPanelLayout(anchor: drop, visible: visible, showsPreview: false).chip
             let saved = PanelAnchor(display: screen.panelDisplayID, bottomCenter: CGPoint(x: fitted.midX, y: fitted.minY), visibleFrame: visible)
             anchor = saved
+            placement = model.machine.id.map { .fixed($0, nil) }
             if let data = try? JSONEncoder().encode(saved) {
                 positionDefaults?.set(data, forKey: Self.positionKey)
             }
@@ -152,6 +238,7 @@ struct PanelDragRegion: NSViewRepresentable {
 
     final class Surface: NSView {
         private var mouseDown: NSPoint?
+        var isTracking: Bool { mouseDown != nil }
         private var panel: OverlayPanel? { window as? OverlayPanel }
         var onClick: (() -> Void)?
         var stateLabel: String? {
@@ -188,7 +275,7 @@ struct PanelDragRegion: NSViewRepresentable {
             panel?.drag(from: mouseDown, to: mouse)
         }
         override func mouseUp(with event: NSEvent) {
-            defer { mouseDown = nil }
+            defer { mouseDown = nil; panel?.fitOnScreen() }
             guard let mouseDown, let mouse = screenPoint(for: event), let panel else { return }
             if panel.finishDrag(at: mouse) { return }
             if hypot(mouse.x - mouseDown.x, mouse.y - mouseDown.y) < OverlayPanel.dragThreshold,

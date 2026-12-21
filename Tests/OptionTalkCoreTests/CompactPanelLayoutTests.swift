@@ -23,7 +23,7 @@ final class CompactPanelLayoutTests: XCTestCase {
             XCTAssertEqual(live.chip, idle.chip, "Chip moved from \(point)")
             XCTAssertFalse(live.chip.intersects(preview))
             XCTAssertTrue(visible.contains(live.frame))
-            XCTAssertEqual(preview.size, CGSize(width: 336, height: 48))
+            XCTAssertEqual(preview.size, CGSize(width: 336, height: CompactPanelLayout.previewHeight))
             if point.y > visible.midY {
                 XCTAssertLessThan(preview.maxY, live.chip.minY)
             } else {
@@ -42,5 +42,27 @@ final class CompactPanelLayoutTests: XCTestCase {
         let layout = CompactPanelLayout(anchor: anchor, visible: visible, showsPreview: true)
         XCTAssertTrue(visible.contains(layout.frame))
         XCTAssertEqual(try XCTUnwrap(layout.preview).width, 196)
+    }
+
+    func testCaretLayoutKeepsTheWholePreviewOnTheSameSideOfTarget() throws {
+        let visible = CGRect(x: -1440, y: 900, width: 1440, height: 870)
+        for (target, below) in [
+            (CGRect(x: -4, y: 1600, width: 0, height: 16), true),
+            (CGRect(x: -1436, y: 906, width: 200, height: 21), false)
+        ] {
+            let live = try XCTUnwrap(CompactPanelLayout(target: target, display: "upper", visible: visible, showsPreview: true))
+            let preparing = try XCTUnwrap(CompactPanelLayout(target: target, display: "upper", visible: visible, showsPreview: false))
+            XCTAssertEqual(live.chip, preparing.chip)
+            XCTAssertTrue(visible.contains(live.frame))
+            if below {
+                XCTAssertLessThan(live.frame.maxY, target.minY)
+                XCTAssertLessThan(try XCTUnwrap(live.preview).maxY, live.chip.minY)
+            } else {
+                XCTAssertGreaterThan(live.frame.minY, target.maxY)
+                XCTAssertGreaterThan(try XCTUnwrap(live.preview).minY, live.chip.maxY)
+            }
+        }
+        let tallField = visible.insetBy(dx: 100, dy: 30)
+        XCTAssertNil(CompactPanelLayout(target: tallField, display: "upper", visible: visible, showsPreview: false))
     }
 }

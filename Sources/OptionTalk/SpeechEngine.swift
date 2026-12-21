@@ -29,7 +29,11 @@ enum LocalModule {
 }
 
 enum AudioMeter {
-    static let maximumLevel = 12
+    static let maximumLevel = 24
+
+    static func displayLevel(_ level: Int) -> CGFloat {
+        pow(CGFloat(level) / CGFloat(maximumLevel), 0.75)
+    }
 
     static func level(of buffer: AVAudioPCMBuffer) -> Int {
         let frames = Int(buffer.frameLength)
@@ -60,8 +64,8 @@ enum AudioMeter {
             return 0
         }
         guard power.isFinite, power > 0 else { return 0 }
-        // Quantize RMS between -55 and -12 dBFS so small fluctuations don't invalidate the view.
-        let normalized = (10 * log10(power) + 55) / 43
+        // Quantize the visual meter between -60 and -8 dBFS.
+        let normalized = (10 * log10(power) + 60) / 52
         return Int((min(max(normalized, 0), 1) * Double(maximumLevel)).rounded())
     }
 }
