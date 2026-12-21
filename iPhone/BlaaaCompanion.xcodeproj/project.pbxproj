@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		684BF449EA23453D8CA05411 /* RememberedDevice.swift in Sources */ = {isa = PBXBuildFile; fileRef = 590E33313E254C539B380197 /* RememberedDevice.swift */; };
 		13EB069033E1FD015C06B7DD /* PairingCode.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1C22848AC5F346BFDEEEB51 /* PairingCode.swift */; };
 		16A547318BEB9887C7C703FA /* DictationModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF64A9FBDD9B9302822D92C9 /* DictationModel.swift */; };
 		405D2C8A42CBE3F08D7E0E7B /* PhoneLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 755905CFE65C480F67ABB551 /* PhoneLink.swift */; };
@@ -17,6 +18,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		590E33313E254C539B380197 /* RememberedDevice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RememberedDevice.swift; sourceTree = "<group>"; };
 		08EB1581D898791642D7B753 /* CompanionChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanionChannel.swift; sourceTree = "<group>"; };
 		6AEF49D9FCAB7664DF3375E7 /* BlaaaCompanion.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = BlaaaCompanion.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		755905CFE65C480F67ABB551 /* PhoneLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneLink.swift; sourceTree = "<group>"; };
@@ -34,6 +36,8 @@
 				08EB1581D898791642D7B753 /* CompanionChannel.swift */,
 				9E831CC2138EE0046E6A8AAA /* CompanionProtocol.swift */,
 				E1C22848AC5F346BFDEEEB51 /* PairingCode.swift */,
+				755905CFE65C480F67ABB551 /* PhoneLink.swift */,
+				590E33313E254C539B380197 /* RememberedDevice.swift */,
 			);
 			name = BlaaaCompanionLink;
 			path = ../Sources/BlaaaCompanionLink;
@@ -53,7 +57,6 @@
 			children = (
 				A2911A7BC562CE3E2DB0751C /* BlaaaCompanionApp.swift */,
 				FF64A9FBDD9B9302822D92C9 /* DictationModel.swift */,
-				755905CFE65C480F67ABB551 /* PhoneLink.swift */,
 				B1459F32BB5DFA31BB114026 /* PhoneSpeech.swift */,
 			);
 			path = Sources;
@@ -128,6 +131,7 @@
 				16A547318BEB9887C7C703FA /* DictationModel.swift in Sources */,
 				13EB069033E1FD015C06B7DD /* PairingCode.swift in Sources */,
 				405D2C8A42CBE3F08D7E0E7B /* PhoneLink.swift in Sources */,
+				684BF449EA23453D8CA05411 /* RememberedDevice.swift in Sources */,
 				593C551DE482CBE52E96AAA5 /* PhoneSpeech.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

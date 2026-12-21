@@ -12,6 +12,7 @@ private struct CompanionView: View {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var model = DictationModel()
     @State private var code = ""
+    @State private var remember = false
     @State private var language = Locale.preferredLanguages.first ?? "en-US"
 
     private var languages: [String] {
@@ -30,6 +31,11 @@ private struct CompanionView: View {
                 }
 
                 connectionControls
+                if !model.connectionNotice.isEmpty {
+                    Text(model.connectionNotice)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
                 HStack {
                     Text("Dictation language")
                     Spacer()
@@ -77,7 +83,10 @@ private struct CompanionView: View {
             model.setForeground(phase == .active, enteringBackground: phase == .background)
         }
         .onChange(of: model.connection) { _, connection in
-            if connection == .connected { code = "" }
+            if connection == .connected {
+                code = ""
+                remember = false
+            }
         }
         .onChange(of: model.feedback) { _, feedback in
             if scenePhase == .active, !feedback.isEmpty {
@@ -110,44 +119,69 @@ private struct CompanionView: View {
     }
 
     @ViewBuilder private var connectionControls: some View {
-        if model.connection == .connected || model.connection == .searching || model.connection == .authenticating {
+        if let mac = model.rememberedMac {
+            Label("Remembered Mac · \(mac)", systemImage: "desktopcomputer")
+            Button("Forget Device", role: .destructive, action: model.forgetDevice)
+                .disabled(model.phase != .idle)
+        } else if model.rememberStorageUnavailable {
+            Button("Forget Device", role: .destructive, action: model.forgetDevice)
+                .disabled(model.phase != .idle || model.connection == .forgetting)
+        }
+
+        switch model.connection {
+        case .connected, .searching, .authenticating, .remembering:
             Button("Disconnect", action: model.disconnect)
                 .buttonStyle(.bordered)
-        } else {
-            VStack(alignment: .leading, spacing: 10) {
-                Text(PairingEnrollment.current.usesLocalPIN
-                     ? "Turn on the receiver in the Mac test window and enter its four-digit code."
-                     : "Turn on the iPhone receiver in Blaaa, then enter the pairing code.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                SecureField(PairingEnrollment.current.usesLocalPIN ? "Four-digit test code" : "Mac pairing code", text: $code)
-                    .keyboardType(PairingEnrollment.current.usesLocalPIN ? .numberPad : .default)
-                    .textContentType(nil)
-                    .textInputAutocapitalization(.characters)
-                    .autocorrectionDisabled()
-                    .font(.system(.body, design: .monospaced))
-                    .padding(12)
-                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
-                    .accessibilityLabel("Mac pairing code")
-                    .onChange(of: code) { _, input in
-                        if PairingEnrollment.current.usesLocalPIN {
-                            code = String(decoding: input.utf8.filter { (48...57).contains($0) }.prefix(4), as: UTF8.self)
-                        }
-                    }
-                Button("Connect") {
-                    guard let pairing = PairingEnrollment.current.parse(code) else { return }
-                    model.connect(pairing)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(PairingEnrollment.current.parse(code) == nil)
-                if !PairingEnrollment.current.available {
-                    Text("This test build is missing its local pairing configuration.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+        case .forgetting:
+            EmptyView()
+        case .off, .unavailable:
+            if model.rememberedMac != nil {
+                Button("Reconnect", action: model.reconnect)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.phase != .idle)
+            } else {
+                pairingControls
             }
-            .disabled(model.phase != .idle)
         }
+    }
+
+    private var pairingControls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(PairingEnrollment.current.usesLocalPIN
+                 ? "Turn on the receiver in the Mac test window and enter its four-digit code."
+                 : "Turn on the iPhone receiver in Blaaa, then enter the pairing code.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            SecureField(PairingEnrollment.current.usesLocalPIN ? "Four-digit test code" : "Mac pairing code", text: $code)
+                .keyboardType(PairingEnrollment.current.usesLocalPIN ? .numberPad : .default)
+                .textContentType(nil)
+                .textInputAutocapitalization(.characters)
+                .autocorrectionDisabled()
+                .font(.system(.body, design: .monospaced))
+                .padding(12)
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                .accessibilityLabel("Mac pairing code")
+                .onChange(of: code) { _, input in
+                    if PairingEnrollment.current.usesLocalPIN {
+                        code = String(decoding: input.utf8.filter { (48...57).contains($0) }.prefix(4), as: UTF8.self)
+                    }
+                }
+            if !model.rememberStorageUnavailable {
+                Toggle("Remember This Mac", isOn: $remember)
+            }
+            Button("Connect") {
+                guard let pairing = PairingEnrollment.current.parse(code) else { return }
+                model.connect(pairing, remember: remember)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(PairingEnrollment.current.parse(code) == nil)
+            if !PairingEnrollment.current.available {
+                Text("This test build is missing its local pairing configuration.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .disabled(model.phase != .idle)
     }
 
     private var connectionTitle: String {
@@ -155,8 +189,13 @@ private struct CompanionView: View {
         case .off: "Mac disconnected"
         case .searching: "Looking for your Mac…"
         case .authenticating: "Verifying pairing…"
+        case .remembering: "Saving this Mac…"
         case .connected: "Mac connected"
-        case .unavailable: "Mac unavailable · check the code and Local Network access"
+        case .unavailable:
+            model.rememberedMac == nil
+                ? "Mac unavailable · check the code and Local Network access"
+                : "Mac unavailable · check the receiver and Local Network access"
+        case .forgetting: "Removing device authorization…"
         }
     }
 

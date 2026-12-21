@@ -19,6 +19,8 @@ import BlaaaCompanionLink
     private let companionToggle = NSMenuItem()
     private let companionPair = NSMenuItem()
     private let companionStatus = NSMenuItem()
+    private let companionRememberStatus = NSMenuItem()
+    private let companionForget = NSMenuItem()
     private let presentDictionary: @MainActor (NSWindow) -> Void
 
     init(model: AppModel, presentDictionary: @escaping @MainActor (NSWindow) -> Void = { window in
@@ -81,7 +83,9 @@ import BlaaaCompanionLink
         companionToggle.action = #selector(toggleCompanion)
         companionPair.title = "Show pairing code"
         companionPair.action = #selector(showCompanionCode)
-        for item in [companionStatus, companionToggle, companionPair] {
+        companionForget.title = "Forget Device"
+        companionForget.action = #selector(forgetCompanion)
+        for item in [companionStatus, companionToggle, companionPair, companionRememberStatus, companionForget] {
             item.target = self
             phoneMenu.addItem(item)
         }
@@ -137,16 +141,21 @@ import BlaaaCompanionLink
     func menuNeedsUpdate(_ menu: NSMenu) {
         companionStatus.title = companion.status
         companionPair.isHidden = companion.pairingCode == nil
+        companionForget.isHidden = !companion.canForget
+        companionRememberStatus.title = companion.rememberStatus
+        companionRememberStatus.isHidden = companion.rememberStatus.isEmpty
         companionToggle.title = companion.enabled ? "Turn receiver off" : "Turn receiver on"
     }
     private func companionControls(inTestWindow: Bool) -> CompanionControls {
         CompanionControls(receiver: companion,
                           toggle: { [weak self] in self?.toggleReceiver(inTestWindow: inTestWindow) },
-                          showCode: { [weak self] in self?.presentPairingCode(inTestWindow: inTestWindow) })
+                          showCode: { [weak self] in self?.presentPairingCode(inTestWindow: inTestWindow) },
+                          forget: { [weak self] in self?.companion.forgetDevice() })
     }
 
     @objc private func toggleCompanion() { toggleReceiver(inTestWindow: false) }
     @objc private func showCompanionCode() { presentPairingCode(inTestWindow: false) }
+    @objc private func forgetCompanion() { companion.forgetDevice() }
 
     private func toggleReceiver(inTestWindow: Bool) {
         if companion.enabled {
@@ -156,7 +165,9 @@ import BlaaaCompanionLink
             do {
                 let fixture = CommandLine.arguments.contains("--companion-controls-fixture")
                 try companion.start(code: PairingEnrollment.current.generate(), advertise: !fixture)
-                presentPairingCode(inTestWindow: inTestWindow)
+                if !companion.hasRememberedPhone {
+                    presentPairingCode(inTestWindow: inTestWindow)
+                }
             } catch {
                 let alert = NSAlert()
                 alert.messageText = "Couldn’t start the iPhone receiver"
@@ -201,7 +212,7 @@ import BlaaaCompanionLink
     @objc func showTest() {
         model.cancel("테스트 필드를 열었습니다.")
         if testWindow == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 374), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 394), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
             window.title = "Blaaa 전용 테스트 필드"; window.isReleasedWhenClosed = false
             window.contentMinSize = NSSize(width: 395, height: 300)
             let scroll = NSScrollView(frame: NSRect(x: 20, y: 20, width: 520, height: 260)); scroll.autoresizingMask = [.width, .height]; scroll.hasVerticalScroller = true
@@ -216,7 +227,7 @@ import BlaaaCompanionLink
             window.contentView?.addSubview(check)
             let phone = NSHostingView(rootView: companionControls(inTestWindow: true))
             phone.sizingOptions = []
-            phone.frame = NSRect(x: 20, y: 284, width: 520, height: 72)
+            phone.frame = NSRect(x: 20, y: 284, width: 520, height: 92)
             phone.autoresizingMask = [.width, .minYMargin]
             window.contentView?.addSubview(phone)
         }

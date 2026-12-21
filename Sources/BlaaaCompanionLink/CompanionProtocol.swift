@@ -20,6 +20,11 @@ public enum Delivery: String, Codable, Equatable {
 
 public enum CompanionMessage: Codable, Equatable {
     case ready
+    case rememberMac
+    case remembered(RememberedDevice)
+    case rememberUnavailable
+    case revoke(UUID)
+    case revoked(UUID)
     case stop(UInt64)
     case released(UInt64, Bool)
     case cancel(UInt64)

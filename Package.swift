@@ -11,6 +11,6 @@ let package = Package(name: "OptionTalk", platforms: [.macOS("27.0")], products:
     .executableTarget(name: "OptionTalk", dependencies: [
         "OptionTalkCore", "BlaaaCompanionLink", .product(name: "FluidAudio", package: "FluidAudio")
     ]),
-    .testTarget(name: "OptionTalkTests", dependencies: ["OptionTalk"]),
+    .testTarget(name: "OptionTalkTests", dependencies: ["OptionTalk", "BlaaaCompanionLink"]),
     .testTarget(name: "OptionTalkCoreTests", dependencies: ["OptionTalkCore"])
 ], swiftLanguageModes: [.v5])
