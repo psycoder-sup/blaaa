@@ -11,6 +11,7 @@ final class OverlayPanel: NSPanel {
     private let model: AppModel
     private let companionControls: CompanionControls
     private let host: NSHostingView<OverlayView>
+    private let chip = PanelDragRegion.Surface()
     private var resizeSubscription: AnyCancellable?
     private var compactLayout: CompactPanelLayout?
     private var layoutSize = CGSize.zero
@@ -45,7 +46,13 @@ final class OverlayPanel: NSPanel {
         becomesKeyOnlyIfNeeded = true
         // Let the window own its frame so content updates cannot move the saved anchor.
         host.sizingOptions = []
-        contentView = host
+        let content = NSView()
+        host.autoresizingMask = [.width, .height]
+        content.addSubview(host)
+        chip.setAccessibilityIdentifier("OptionTalkExpand")
+        chip.onClick = { [weak model] in model?.expanded = true }
+        content.addSubview(chip)
+        contentView = content
         resizeSubscription = model.$expanded.removeDuplicates()
             .combineLatest(model.$recording.removeDuplicates(), model.$preview.map(\.isEmpty).removeDuplicates())
             .sink { [weak self] _ in
@@ -77,9 +84,14 @@ final class OverlayPanel: NSPanel {
             layoutSize = targetFrame.size
             compactLayout = compact
             host.rootView = OverlayView(model: model, companionControls: companionControls, size: layoutSize,
-                                        compactLayout: compact, resetPosition: { [weak self] in self?.resetPosition() })
+                                        compactLayout: compact, resetPosition: { [weak self] in self?.resetPosition() },
+                                        updateChipState: { [weak chip] in chip?.stateLabel = $0 })
         }
         if frame != targetFrame { setFrame(targetFrame, display: true) }
+        chip.isHidden = compact == nil
+        if let compact {
+            chip.frame = compact.chip.offsetBy(dx: -targetFrame.minX, dy: -targetFrame.minY)
+        }
     }
 
     func resetPosition() {
@@ -135,19 +147,8 @@ private extension NSScreen {
 }
 
 struct PanelDragRegion: NSViewRepresentable {
-    var value: String?
-    var onClick: (() -> Void)?
-
-    func makeNSView(context: Context) -> Surface {
-        let view = Surface()
-        if onClick != nil { view.setAccessibilityIdentifier("OptionTalkExpand") }
-        return view
-    }
-
-    func updateNSView(_ view: Surface, context: Context) {
-        view.onClick = onClick
-        view.stateLabel = value
-    }
+    func makeNSView(context: Context) -> Surface { Surface() }
+    func updateNSView(_ view: Surface, context: Context) {}
 
     final class Surface: NSView {
         private var mouseDown: NSPoint?

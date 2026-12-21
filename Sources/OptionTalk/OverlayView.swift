@@ -9,6 +9,7 @@ struct OverlayView: View {
     let size: CGSize
     var compactLayout: CompactPanelLayout? = nil
     let resetPosition: () -> Void
+    let updateChipState: (String) -> Void
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -17,13 +18,14 @@ struct OverlayView: View {
     private static let recordingGrowth: [CGFloat] = [1.5, 4.5, 7, 3.5, 2]
 
     init(model: AppModel, companionControls: CompanionControls, size: CGSize, compactLayout: CompactPanelLayout? = nil,
-         resetPosition: @escaping () -> Void) {
+         resetPosition: @escaping () -> Void, updateChipState: @escaping (String) -> Void = { _ in }) {
         self.model = model
         dictionary = model.dictionary
         self.companionControls = companionControls
         self.size = size
         self.compactLayout = compactLayout
         self.resetPosition = resetPosition
+        self.updateChipState = updateChipState
     }
 
     private var recordingColors: (ring: Color, dots: Color) {
@@ -62,14 +64,10 @@ struct OverlayView: View {
                         .position(x: preview.midX - layout.frame.minX, y: layout.frame.maxY - preview.midY)
                 }
                 meter
-                    .overlay {
-                        PanelDragRegion(value: chipState) {
-                            model.expanded = true
-                        }
-                    }
                     .position(x: layout.chip.midX - layout.frame.minX, y: layout.frame.maxY - layout.chip.midY)
             }
             .frame(width: size.width, height: size.height)
+            .onChange(of: chipState, initial: true) { _, state in updateChipState(state) }
         }
     }
 
