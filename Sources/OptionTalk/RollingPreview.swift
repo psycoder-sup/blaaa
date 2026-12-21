@@ -8,9 +8,10 @@ struct RollingPreview {
         let text: String
     }
 
-    private struct SentenceEnd: Hashable {
-        let spokenCount: Int
-        let mark: Character
+    private struct SpokenCharacter {
+        let index: String.Index
+        let value: Character
+        let endsWord: Bool
     }
 
     static let font = NSFont.systemFont(ofSize: 14, weight: .medium)
@@ -43,15 +44,15 @@ struct RollingPreview {
 
         let transcript = earlier + window
         let stableEnd = zip(previous, transcript).prefix { $0 == $1 }.reduce(0) { $0 + String($1.0).utf16.count }
-        var priorEnds: Set<SentenceEnd> = []
+        var priorEnds: Set<Int> = []
         var stableSpeech = 0
         if overlap != nil {
-            priorEnds = Set(Self.sentenceEnds(previous).map(\.end))
+            priorEnds = Set(Self.sentenceEnds(previous).map(\.spokenCount))
             stableSpeech = zip(previous.lazy.filter(Self.isSpoken), transcript.lazy.filter(Self.isSpoken))
                 .prefix { $0 == $1 }.count
         }
-        let breaks = Self.sentenceEnds(transcript).compactMap { offset, end in
-            offset <= stableEnd || (end.spokenCount <= stableSpeech && priorEnds.contains(end)) ? offset : nil
+        let breaks = Self.sentenceEnds(transcript).compactMap { offset, spokenCount in
+            offset <= stableEnd || (spokenCount <= stableSpeech && priorEnds.contains(spokenCount)) ? offset : nil
         }
         let attributed = NSAttributedString(string: transcript, attributes: [.font: Self.font])
         let typesetter = CTTypesetterCreateWithAttributedString(attributed)
@@ -81,8 +82,8 @@ struct RollingPreview {
         return advances
     }
 
-    private static func sentenceEnds(_ text: String) -> [(offset: Int, end: SentenceEnd)] {
-        var ends: [(Int, SentenceEnd)] = []
+    private static func sentenceEnds(_ text: String) -> [(offset: Int, spokenCount: Int)] {
+        var ends: [(Int, Int)] = []
         var offset = 0
         var spokenCount = 0
         for index in text.indices {
@@ -92,29 +93,54 @@ struct RollingPreview {
             let next = text.index(after: index)
             let sentenceEnd = "。！？".contains(character)
                 || (".?!".contains(character) && (next == text.endIndex || text[next].isWhitespace))
-            if sentenceEnd { ends.append((offset, SentenceEnd(spokenCount: spokenCount, mark: character))) }
+            if sentenceEnd { ends.append((offset, spokenCount)) }
         }
         return ends
     }
 
     private static func overlap(in previous: String, with incoming: String) -> String.Index? {
-        guard let firstSpoken = incoming.firstIndex(where: isSpoken) else { return nil }
-        let leading = incoming[..<firstSpoken]
-        let incomingSpeech = incoming[firstSpoken...].filter(isSpoken)
-        let previousSpeech = previous.indices.compactMap { index in
-            isSpoken(previous[index]) ? (index: index, character: previous[index]) : nil
+        let incomingSpeech = spokenCharacters(incoming)
+        guard let first = incomingSpeech.first else { return nil }
+        let leading = incoming[..<first.index]
+        let previousSpeech = spokenCharacters(previous)
+        let minimum = 6
+        var best: (index: String.Index, rank: (context: Int, reachesTail: Int, exact: Int, spoken: Int))?
+        var tied = false
+        for start in previousSpeech.indices where previousSpeech[start].value == first.value {
+            let matches = zip(previousSpeech[start...], incomingSpeech).prefix { $0.value == $1.value }.count
+            guard matches >= minimum else { continue }
+            let reachesTail = start + matches == previousSpeech.count
+            var context = matches
+            if !reachesTail, matches < incomingSpeech.count {
+                // A shared fragment of the next word is weak evidence for an older repeat.
+                let sharedBoundary = (minimum...matches).last {
+                    previousSpeech[start + $0 - 1].endsWord && incomingSpeech[$0 - 1].endsWord
+                }
+                context = sharedBoundary ?? matches
+            }
+            var index = previousSpeech[start].index
+            if !leading.isEmpty, previous[..<index].hasSuffix(leading) {
+                index = previous.index(index, offsetBy: -leading.count)
+            }
+            let exact = zip(previous[index...], incoming).prefix { $0 == $1 }.count
+            let rank = (context, reachesTail ? 1 : 0, exact, matches)
+            if let best, rank <= best.rank {
+                if rank == best.rank { tied = true }
+                continue
+            }
+            best = (index, rank)
+            tied = false
         }
-        var best: (index: String.Index, count: Int)?
-        for start in previousSpeech.indices where previousSpeech[start].character == incomingSpeech.first {
-            let count = zip(previousSpeech[start...], incomingSpeech).prefix { $0.character == $1 }.count
-            guard count >= 6, count > (best?.count ?? 0) else { continue }
-            best = (previousSpeech[start].index, count)
+        return tied ? nil : best?.index
+    }
+
+    private static func spokenCharacters(_ text: String) -> [SpokenCharacter] {
+        text.indices.compactMap { index in
+            let value = text[index]
+            guard isSpoken(value) else { return nil }
+            let next = text.index(after: index)
+            return SpokenCharacter(index: index, value: value, endsWord: next == text.endIndex || !isSpoken(text[next]))
         }
-        guard let index = best?.index else { return nil }
-        if !leading.isEmpty, previous[..<index].hasSuffix(leading) {
-            return previous.index(index, offsetBy: -leading.count)
-        }
-        return index
     }
 
     private static func isSpoken(_ character: Character) -> Bool {

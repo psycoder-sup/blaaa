@@ -28,23 +28,100 @@ final class RollingPreviewTests: XCTestCase {
     }
 
     func testKoreanRolloverKeepsVisibleRowsThroughEarlyPunctuationRevision() {
-        var preview = RollingPreview()
-        _ = preview.update("첫 번째 문장입니다. 오늘 회의에서 제안합니다. 같은 말을 합니다.", width: 270)
-        _ = preview.update("첫 번째 문장입니다. 오늘 회의에서 제안합니다. 같은 말을 합니다. 다시 말합니다.", width: 270)
-        let retained = Array(preview.rows.suffix(2))
         let revised = "… 회의에서, 제안합니다. 같은 말을 합니다. 다시 말합니다. 계속합니다."
+        assertReplay([
+            ("첫 번째 문장입니다. 오늘 회의에서 제안합니다. 같은 말을 합니다.", false,
+             ["0:첫 번째 문장입니다. 오늘 회의에서 제안합니다.", "1:같은 말을 합니다."]),
+            ("첫 번째 문장입니다. 오늘 회의에서 제안합니다. 같은 말을 합니다. 다시 말합니다.", true,
+             ["1:오늘 회의에서 제안합니다.", "2:같은 말을 합니다.", "3:다시 말합니다."]),
+            (revised, true, ["2:같은 말을 합니다.", "3:다시 말합니다.", "4:계속합니다."]),
+            (revised, false, ["2:같은 말을 합니다.", "3:다시 말합니다.", "4:계속합니다."]),
+            ("… 같은 말을 합니다. 다시 말합니다. 계속합니다. 같은 말을 합니다.", true,
+             ["3:다시 말합니다.", "4:계속합니다.", "5:같은 말을 합니다."])
+        ])
+    }
 
-        XCTAssertTrue(preview.update(revised, width: 270))
-        XCTAssertEqual(Array(preview.rows.prefix(2)), retained)
-        XCTAssertEqual(preview.rows.map(\.text), ["같은 말을 합니다.", "다시 말합니다.", "계속합니다."])
-        let rows = preview.rows
-        XCTAssertFalse(preview.update(revised, width: 270))
-        XCTAssertEqual(preview.rows, rows)
+    func testRepeatedPhraseRolloverKeepsTheInterveningSentence() {
+        assertReplay([
+            ("첫 문장입니다. 먼저 확인합니다. 다음 안건입니다.", false,
+             ["0:첫 문장입니다. 먼저 확인합니다. 다음 안건입니", "1:다."]),
+            ("첫 문장입니다. 먼저 확인합니다. 다음 안건입니다. 먼저 확인합니다!", true,
+             ["1:먼저 확인합니다.", "2:다음 안건입니다.", "3:먼저 확인합니다!"]),
+            ("… 먼저 확인합니다! 새 안건입니다.", true,
+             ["2:다음 안건입니다.", "3:먼저 확인합니다!", "4:새 안건입니다."]),
+            ("… 먼저 확인합니다! 새 안건입니다. 다시 설명합니다.", true,
+             ["3:먼저 확인합니다!", "4:새 안건입니다.", "5:다시 설명합니다."])
+        ])
+    }
 
-        XCTAssertTrue(preview.update("… 같은 말을 합니다. 다시 말합니다. 계속합니다. 같은 말을 합니다.", width: 270))
-        XCTAssertEqual(Array(preview.rows.prefix(2)), Array(rows.suffix(2)))
-        XCTAssertEqual(preview.rows.last?.text, rows.first?.text)
-        XCTAssertNotEqual(preview.rows.last?.id, rows.first?.id)
+    func testRolloverPrefersTheSuffixWithIdenticalOrRevisedPunctuation() {
+        for (first, last) in [(".", "."), ("?", "!")] {
+            let beginning = "첫 문장입니다. 먼저 확인합니다\(first) 다음 안건입니다."
+            assertReplay([
+                (beginning, false, ["0:첫 문장입니다. 먼저 확인합니다\(first) 다음 안건입니", "1:다."]),
+                (beginning + " 먼저 확인합니다\(last)", true,
+                 ["1:먼저 확인합니다\(first)", "2:다음 안건입니다.", "3:먼저 확인합니다\(last)"]),
+                ("… 먼저 확인합니다\(first) 새 안건입니다.", true,
+                 ["2:다음 안건입니다.", "3:먼저 확인합니다\(first)", "4:새 안건입니다."]),
+                ("… 새 안건입니다. 다음으로 넘어갑니다.", true,
+                 ["3:먼저 확인합니다\(first)", "4:새 안건입니다.", "5:다음으로 넘어갑니다."])
+            ])
+        }
+    }
+
+    func testLongerContextAlignsTheEarlierOccurrenceWhenItWasRevised() {
+        assertReplay([
+            ("첫 문장입니다. 먼저 확인합니다. 다음 안건입니다.", false,
+             ["0:첫 문장입니다. 먼저 확인합니다. 다음 안건입니", "1:다."]),
+            ("첫 문장입니다. 먼저 확인합니다. 다음 안건입니다. 먼저 확인합니다!", true,
+             ["1:먼저 확인합니다.", "2:다음 안건입니다.", "3:먼저 확인합니다!"]),
+            ("… 먼저 확인합니다? 다음 안건입니다. 먼저 확인합니다!", false,
+             ["1:먼저 확인합니다?", "2:다음 안건입니다.", "3:먼저 확인합니다!"]),
+            ("… 다음 안건입니다. 먼저 확인합니다! 새 안건입니다.", true,
+             ["2:다음 안건입니다.", "3:먼저 확인합니다!", "4:새 안건입니다."])
+        ])
+    }
+
+    func testSharedWordFragmentDoesNotMoveTheOverlapBack() {
+        let beginning = "첫 문장입니다. 먼저 확인합니다. 새로 정리합니다."
+        assertReplay([
+            (beginning, false, ["0:첫 문장입니다. 먼저 확인합니다. 새로 정리합니", "1:다."]),
+            (beginning + " 먼저 확인합니다!", true, ["1:먼저 확인합니다.", "2:새로 정리합니다.", "3:먼저 확인합니다!"]),
+            ("… 먼저 확인합니다! 새 안건입니다.", true, ["2:새로 정리합니다.", "3:먼저 확인합니다!", "4:새 안건입니다."]),
+            ("… 새 안건입니다. 다시 검토합니다.", true, ["3:먼저 확인합니다!", "4:새 안건입니다.", "5:다시 검토합니다."])
+        ])
+    }
+
+    func testUnpunctuatedRepeatAcrossSuccessiveRollovers() {
+        let repeated = "반복되는한글문장입니다"
+        let beginning = "공백없는한국어받아쓰기를확인합니다" + repeated + "사이에분명한내용이있습니다"
+        let fresh = "새로운내용을덧붙여확인합니다"
+        assertReplay([
+            (beginning, false, ["1:를확인합니다반복되는한", "2:글문장입니다사이에분명", "3:한내용이있습니다"]),
+            (beginning + repeated, true, ["2:글문장입니다사이에분명", "3:한내용이있습니다반복되", "4:는한글문장입니다"]),
+            ("… " + repeated + fresh, true, ["3:한내용이있습니다반복되", "4:는한글문장입니다새로운", "5:내용을덧붙여확인합니다"]),
+            ("… " + fresh + "다음내용을이어서검토합니다", true, ["5:내용을덧붙여확인합니다", "6:다음내용을이어서검토합", "7:니다"])
+        ], width: 142)
+    }
+
+    func testRolloverUsesTheCurrentWindowWhenInteriorRepeatsAreIndistinguishable() {
+        let beginning = "첫 문장입니다. 먼저 확인합니다. 다음 안건입니다. 먼저 확인합니다. 후속 안건입니다."
+        assertReplay([
+            (beginning, false, ["0:첫 문장입니다. 먼저 확인합니다. 다음 안건입니", "1:다. 먼저 확인합니다. 후속 안건입니다."]),
+            (beginning + " 마지막입니다.", true, ["3:먼저 확인합니다.", "4:후속 안건입니다.", "5:마지막입니다."]),
+            ("… 먼저 확인합니다. 변경된 안건입니다.", false, ["6:먼저 확인합니다. 변경된 안건입니다."]),
+            ("… 변경된 안건입니다. 계속 설명합니다.", true, ["6:먼저 확인합니다.", "7:변경된 안건입니다.", "8:계속 설명합니다."])
+        ])
+    }
+
+    func testExactPunctuationDistinguishesInteriorRepeats() {
+        let beginning = "첫 문장입니다. 먼저 확인합니다? 다음 안건입니다. 먼저 확인합니다! 후속 안건입니다."
+        assertReplay([
+            (beginning, false, ["0:첫 문장입니다. 먼저 확인합니다? 다음 안건입니", "1:다. 먼저 확인합니다! 후속 안건입니다."]),
+            (beginning + " 마지막입니다.", true, ["3:먼저 확인합니다!", "4:후속 안건입니다.", "5:마지막입니다."]),
+            ("… 먼저 확인합니다! 변경된 안건입니다.", false, ["2:다음 안건입니다.", "3:먼저 확인합니다!", "4:변경된 안건입니다."]),
+            ("… 변경된 안건입니다. 계속 설명합니다.", false, ["3:먼저 확인합니다!", "4:변경된 안건입니다.", "5:계속 설명합니다."])
+        ])
     }
 
     func testKoreanRolloverShowsCorrectedPunctuationInPlace() {
@@ -112,5 +189,14 @@ final class RollingPreviewTests: XCTestCase {
         let ax = CGRect(x: -1280, y: -520, width: 0, height: 20)
         XCTAssertEqual(CaretGeometry.appKitBounds(ax, primaryTop: 900),
                        CGRect(x: -1280, y: 1400, width: 0, height: 20))
+    }
+
+    private func assertReplay(_ updates: [(text: String, advances: Bool, rows: [String])], width: CGFloat = 270,
+                              file: StaticString = #filePath, line: UInt = #line) {
+        var preview = RollingPreview()
+        for (step, update) in updates.enumerated() {
+            XCTAssertEqual(preview.update(update.text, width: width), update.advances, "Update \(step)", file: file, line: line)
+            XCTAssertEqual(preview.rows.map { "\($0.id):\($0.text)" }, update.rows, "Update \(step)", file: file, line: line)
+        }
     }
 }
