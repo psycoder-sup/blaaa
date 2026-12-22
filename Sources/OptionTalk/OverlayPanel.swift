@@ -6,6 +6,27 @@ import SwiftUI
 
 final class OverlayPanel: NSPanel {
     typealias CaretLookup = (@escaping @MainActor (CaretGeometry.Bounds?) -> Void) -> Void
+    struct Layout: Equatable {
+        let chip: CGRect
+        let preview: CGRect?
+        let frame: CGRect
+
+        init(placement: CompactPanelLayout, previewSize: CGSize?) {
+            chip = placement.chip
+            let space = placement.preview ?? chip
+            if let previewSize, placement.preview != nil {
+                let width = min(previewSize.width, space.width)
+                let x = min(max(chip.midX - width / 2, space.minX), space.maxX - width)
+                let y = space.minY > chip.maxY ? space.minY : space.maxY - previewSize.height
+                preview = CGRect(x: x, y: y, width: width, height: previewSize.height)
+            } else {
+                preview = nil
+            }
+            let padding = chip.union(space).minX - placement.frame.minX
+            frame = chip.union(preview ?? chip).insetBy(dx: -padding, dy: -padding)
+        }
+    }
+
     private enum Placement {
         case resolving(UUID)
         case fixed(UUID, CaretGeometry.Bounds?)
@@ -21,7 +42,10 @@ final class OverlayPanel: NSPanel {
     private let host: NSHostingView<OverlayView>
     private let chip = PanelDragRegion.Surface()
     private var resizeSubscription: AnyCancellable?
-    private var compactLayout: CompactPanelLayout?
+    private var compactLayout: Layout?
+    private var preview = OverlayPreview()
+    private var previewSession: UUID?
+    private var fitScheduled = false
     private var layoutSize = CGSize.zero
     private var anchorOffset = CGPoint.zero
     private var anchor: PanelAnchor?
@@ -70,9 +94,15 @@ final class OverlayPanel: NSPanel {
         content.addSubview(chip)
         contentView = content
         resizeSubscription = model.$expanded.removeDuplicates()
-            .combineLatest(model.$machine.map(\.phase).removeDuplicates(), model.$preview.map(\.isEmpty).removeDuplicates())
+            .combineLatest(model.$machine.map(\.phase).removeDuplicates(), model.$preview.removeDuplicates())
             .sink { [weak self] _ in
-                DispatchQueue.main.async { self?.fitOnScreen() }
+                guard let self, !fitScheduled else { return }
+                fitScheduled = true
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    fitScheduled = false
+                    fitOnScreen()
+                }
             }
     }
 
@@ -92,23 +122,34 @@ final class OverlayPanel: NSPanel {
             bottomCenter: CGPoint(x: visible.midX, y: visible.minY + 16),
             visibleFrame: visible
         )
-        let previewSpace: Bool
-        if case .processing = model.machine.phase {
-            previewSpace = compactLayout?.preview != nil
-        } else {
-            previewSpace = model.showsLivePreview
+        let previousSession = previewSession
+        if previewSession != model.machine.id {
+            previewSession = model.machine.id
+            preview = OverlayPreview()
         }
-        let compact = model.expanded ? nil : caretLayout(previewSpace: previewSpace) ??
-            CompactPanelLayout(anchor: position, visible: visible, showsPreview: previewSpace)
+        let reserved = model.expanded ? nil : caretLayout() ??
+            CompactPanelLayout(anchor: position, visible: visible, showsPreview: true)
+        let expandedPreviewWidth = min(Self.expandedSize.width, visible.width) - CompactPanelLayout.chipSize.width - 26
+        let maxWidth = model.expanded ? max(0, expandedPreviewWidth) : reserved?.preview?.width ?? 0
+        let previewChanged = model.showsLivePreview && preview.update(model.preview, maximumWidth: maxWidth)
+        let previewSize: CGSize?
+        if case .processing = model.machine.phase {
+            previewSize = compactLayout?.preview?.size
+        } else {
+            previewSize = model.showsLivePreview ? preview.size : nil
+        }
+        let compact = reserved.map { Layout(placement: $0, previewSize: previewSize) }
         let targetFrame = compact?.frame ?? position.frame(size: Self.expandedSize, in: visible)
         let anchoredRect = compact?.chip ?? targetFrame
         anchorOffset = CGPoint(x: anchoredRect.midX - targetFrame.minX, y: anchoredRect.minY - targetFrame.minY)
-        if layoutSize != targetFrame.size || compactLayout != compact {
+        if layoutSize != targetFrame.size || compactLayout != compact || previewChanged || previousSession != previewSession {
             layoutSize = targetFrame.size
             compactLayout = compact
             host.rootView = OverlayView(model: model, companionControls: companionControls, size: layoutSize,
-                                        compactLayout: compact, resetPosition: { [weak self] in self?.resetPosition() },
-                                        updateChipState: { [weak chip] in chip?.stateLabel = $0 })
+                                        compactLayout: compact, preview: preview,
+                                        resetPosition: { [weak self] in self?.resetPosition() },
+                                        updateChipState: { [weak chip] in chip?.stateLabel = $0 },
+                                        forceReduceMotion: shouldReduceMotion())
         }
         if frame != targetFrame { setFrame(targetFrame, display: true) }
         chip.isHidden = compact == nil
@@ -139,13 +180,13 @@ final class OverlayPanel: NSPanel {
         lookupCaret(complete)
     }
 
-    private func caretLayout(previewSpace: Bool) -> CompactPanelLayout? {
+    private func caretLayout() -> CompactPanelLayout? {
         guard case .fixed(_, let bounds?) = placement else { return nil }
         for target in [bounds.caret, bounds.field].compactMap({ $0 }) {
             let center = CGPoint(x: target.midX, y: target.midY)
             guard let screen = NSScreen.screens.first(where: { $0.visibleFrame.contains(center) }),
                   let layout = CompactPanelLayout(target: target, display: screen.panelDisplayID,
-                                                  visible: screen.visibleFrame, showsPreview: previewSpace)
+                                                  visible: screen.visibleFrame, showsPreview: true)
             else { continue }
             return layout
         }

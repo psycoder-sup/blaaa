@@ -4,6 +4,121 @@ import OptionTalkCore
 import XCTest
 
 final class OverlayPreviewTests: XCTestCase {
+    @MainActor func testNativePreviewGrowsWrapsRollsAndResetsAtTheCaret() async throws {
+        _ = NSApplication.shared
+        let visible = try XCTUnwrap(NSScreen.screens.first).visibleFrame
+        let speech = OverlayFixtureSpeech()
+        let model = AppModel(sessionFixture: .init(pid: 0, allowPaste: false, makeSpeech: { speech }),
+                             useNano: false, saveNanoPreference: { _ in })
+        defer { model.shutdown() }
+        let receiver = CompanionReceiver(captureCaret: { nil }, allowsInsertion: { false })
+        let paragraph = String(repeating: "가나다라마바사아자차카타파하", count: 9)
+
+        for reduceMotion in [false, true] {
+            let caret = CGRect(x: reduceMotion ? visible.minX + 5 : visible.maxX - 5,
+                               y: reduceMotion ? visible.minY + 24 : visible.maxY - 50, width: 0, height: 18)
+            let panel = OverlayPanel(model: model, companionControls: .init(receiver: receiver, toggle: {}, showCode: {}),
+                                     positionDefaults: nil, lookupCaret: { $0(.init(caret: caret, field: nil)) },
+                                     shouldReduceMotion: { reduceMotion })
+            model.holdButton(true)
+            panel.fitOnScreen()
+            try await waitFor { model.recording && panel.isVisible }
+            let chip = try actualChip(in: panel)
+            let chipFrame = panel.frame
+            let phases = [
+                ("안녕하세요", 1),
+                (String(paragraph.prefix(14)), 1),
+                (String(paragraph.prefix(38)), 2),
+                (String(paragraph.prefix(60)), 3),
+                (paragraph, 3),
+                (String(paragraph.prefix(37)) + "결", 2)
+            ]
+            var widths: [CGFloat] = []
+            for (index, phase) in phases.enumerated() {
+                speech.update?(phase.0)
+                if index == 4 { try await Task.sleep(for: .milliseconds(30)) }
+                let expected = chipFrame.height + 4 + 14 + 18 * CGFloat(phase.1)
+                try await waitFor { panel.frame.height == expected && (index != 1 || panel.frame.width > widths[0]) }
+                widths.append(panel.frame.width)
+                XCTAssertEqual(try actualChip(in: panel), chip)
+                XCTAssertTrue(visible.contains(panel.frame))
+                if reduceMotion {
+                    XCTAssertGreaterThan(panel.frame.minY, caret.maxY)
+                } else {
+                    XCTAssertLessThan(panel.frame.maxY, caret.minY)
+                }
+            }
+            XCTAssertLessThan(widths[0], widths[1])
+            XCTAssertLessThan(widths[1], widths[2])
+            XCTAssertEqual(Array(widths.suffix(4)), Array(repeating: widths[2], count: 4))
+            model.cancel()
+            model.holdButton(false)
+            try await waitFor { !panel.isVisible }
+
+            model.holdButton(true)
+            try await waitFor { model.recording && panel.isVisible }
+            XCTAssertEqual(panel.frame, chipFrame)
+            speech.update?(phases[0].0)
+            try await waitFor { panel.frame.width == widths[0] }
+            XCTAssertEqual(panel.frame.height, chipFrame.height + 36)
+            model.cancel()
+            model.holdButton(false)
+            try await waitFor { !panel.isVisible }
+        }
+    }
+
+    @MainActor func testCaptureNativePreviewSequence() async throws {
+        guard let path = ProcessInfo.processInfo.environment["BLAAA_OVERLAY_EVIDENCE_DIR"] else {
+            throw XCTSkip("Set BLAAA_OVERLAY_EVIDENCE_DIR to capture synthetic frames")
+        }
+        let directory = URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        _ = NSApplication.shared
+        let speech = OverlayFixtureSpeech()
+        let model = AppModel(sessionFixture: .init(pid: 0, allowPaste: false, makeSpeech: { speech }),
+                             useNano: false, saveNanoPreference: { _ in })
+        defer { model.shutdown() }
+        let receiver = CompanionReceiver(captureCaret: { nil }, allowsInsertion: { false })
+        let panel = OverlayPanel(model: model, companionControls: .init(receiver: receiver, toggle: {}, showCode: {}),
+                                 positionDefaults: nil)
+        panel.appearance = NSAppearance(named: .aqua)
+        model.holdButton(true)
+        try await waitFor { model.recording && panel.isVisible }
+        let chip = try actualChip(in: panel)
+        let host = try XCTUnwrap(panel.contentView)
+        let prefix = "회의를 시작합니다."
+        let segment = " 오늘은 새 안건과 남은 일을 함께 검토한 다음 의견을 나누고 결정하겠습니다"
+        let continuation = " 그리고 다음 회의 일정은 수요일로 정하고 각자 맡은 작업을 공유하겠습니다"
+        let phases = [
+            ("01-first", "안녕하세요"),
+            ("02-width", prefix),
+            ("03-two", prefix + " 오늘은 새 안건을 논의합니다"),
+            ("04-three", prefix + segment),
+            ("05-overflow", prefix + segment + continuation),
+            ("06-revision", prefix + segment + continuation.replacingOccurrences(of: "수요일", with: "금요일"))
+        ]
+        var geometry: [String] = []
+        for (name, text) in phases {
+            speech.update?(text)
+            for index in 0..<12 {
+                try await Task.sleep(for: .milliseconds(30))
+                host.layoutSubtreeIfNeeded()
+                let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+                let file = "\(name)-\(String(format: "%02d", index)).png"
+                try png.write(to: directory.appendingPathComponent(file))
+                XCTAssertEqual(try actualChip(in: panel), chip)
+                geometry.append("\(file) \(panel.frame.integral)")
+            }
+        }
+        try geometry.joined(separator: "\n").write(to: directory.appendingPathComponent("frames.txt"),
+                                                    atomically: true, encoding: .utf8)
+        model.cancel()
+        model.holdButton(false)
+        try await waitFor { !panel.isVisible }
+    }
+
     @MainActor func testChipClickSurvivesDictationRelease() async throws {
         _ = NSApplication.shared
         for withPreview in [false, true] {

@@ -3,6 +3,47 @@ import CoreGraphics
 import XCTest
 
 final class RollingPreviewTests: XCTestCase {
+    func testPreviewStabilityUsesRepeatedSentencesAndAllowsCorrection() {
+        var preview = RollingPreview()
+        XCTAssertFalse(preview.update("먼저 확인합니다. 다음 문장", width: 312))
+        XCTAssertTrue(preview.stableRows.isEmpty)
+        _ = preview.update("먼저 확인합니다. 다음 문장입니다", width: 312)
+        XCTAssertEqual(preview.rows.filter { preview.stableRows.contains($0.id) }.map(\.text), ["먼저 확인합니다."])
+        _ = preview.update("먼저 확인할까요? 다음 문장입니다", width: 312)
+        XCTAssertTrue(preview.stableRows.isEmpty)
+    }
+
+    func testFormationUsesOnlyNewGraphemesAcrossReflowAndCorrections() throws {
+        var preview = RollingPreview()
+        _ = preview.update("한글 👩🏽‍💻", width: 80)
+        XCTAssertEqual(preview.glyphs.map(\.character), ["한", "글", "👩🏽‍💻"])
+        XCTAssertEqual(preview.glyphs.map(\.centerX), preview.glyphs.map(\.centerX).sorted())
+        let originalEmoji = try XCTUnwrap(preview.glyphs.last)
+
+        _ = preview.update("한결 👩🏽‍💻 다음", width: 100)
+        XCTAssertEqual(preview.glyphs.map(\.character), ["결", "다", "음"])
+        let correction = try XCTUnwrap(preview.glyphs.first)
+        XCTAssertGreaterThan(correction.centerX, 0)
+        XCTAssertLessThan(correction.centerX, originalEmoji.centerX)
+
+        _ = preview.update("한결 👩🏽‍💻 다음", width: 95)
+        XCTAssertTrue(preview.glyphs.isEmpty, "Reflow does not form existing text again")
+        _ = preview.update("한결 👩🏽‍💻", width: 95)
+        XCTAssertTrue(preview.glyphs.isEmpty, "Deletion does not form existing text again")
+    }
+
+    func testFormationKeepsOnlyTheLatestVisibleCharactersInABurst() {
+        var preview = RollingPreview()
+        let draft = String(repeating: "가나다라마바사아자차카타파하", count: 20)
+        _ = preview.update(draft, width: 120)
+        XCTAssertEqual(preview.glyphs.count, VoiceParticleFlight.capacity)
+        XCTAssertEqual(preview.glyphs.last?.row, preview.rows.last?.id)
+        XCTAssertEqual(String(preview.glyphs.map(\.character)), String(draft.suffix(VoiceParticleFlight.capacity)))
+        let revision = preview.revision
+        XCTAssertFalse(preview.update(draft, width: 120))
+        XCTAssertEqual(preview.revision, revision)
+    }
+
     func testSentenceAdvancesOnceAndRevisionsKeepTheCurrentRow() {
         var preview = RollingPreview()
         XCTAssertFalse(preview.update("첫 문장입니다.", width: 280))

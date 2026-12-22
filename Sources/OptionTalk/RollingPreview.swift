@@ -8,6 +8,12 @@ struct RollingPreview {
         let text: String
     }
 
+    struct Glyph: Equatable {
+        let row: Int
+        let character: Character
+        let centerX: CGFloat
+    }
+
     private struct SpokenCharacter {
         let index: String.Index
         let value: Character
@@ -17,11 +23,16 @@ struct RollingPreview {
     static let font = NSFont.systemFont(ofSize: 14, weight: .medium)
     private static let rollover = "… "
     private(set) var rows: [Row] = []
+    private(set) var stableRows: Set<Int> = []
+    private(set) var glyphs: [Glyph] = []
+    private(set) var revision = 0
+    private(set) var scrolls = false
     private var window = ""
     private var earlier = ""
     private var rowBase = 0
     private var highWater = 0
     private var layoutWidth: CGFloat?
+    private var breaks: [Int] = []
 
     /// Returns true when a new line advances past the current partial.
     mutating func update(_ preview: String, width: CGFloat) -> Bool {
@@ -43,16 +54,20 @@ struct RollingPreview {
         window = incoming
 
         let transcript = earlier + window
-        let stableEnd = zip(previous, transcript).prefix { $0 == $1 }.reduce(0) { $0 + String($1.0).utf16.count }
-        var priorEnds: Set<Int> = []
-        var stableSpeech = 0
-        if overlap != nil {
-            priorEnds = Set(Self.sentenceEnds(previous).map(\.spokenCount))
-            stableSpeech = zip(previous.lazy.filter(Self.isSpoken), transcript.lazy.filter(Self.isSpoken))
-                .prefix { $0 == $1 }.count
-        }
-        let breaks = Self.sentenceEnds(transcript).compactMap { offset, spokenCount in
-            offset <= stableEnd || (spokenCount <= stableSpeech && priorEnds.contains(spokenCount)) ? offset : nil
+        let stablePrefix = zip(previous, transcript).prefix { $0 == $1 }
+        let oldPrefix = stablePrefix.reduce(0) { $0 + String($1.0).utf16.count }
+        let stableEnd = stablePrefix.reduce(0) { $0 + String($1.1).utf16.count }
+        if transcript != previous {
+            var priorEnds: Set<Int> = []
+            var stableSpeech = 0
+            if overlap != nil {
+                priorEnds = Set(Self.sentenceEnds(previous).map(\.spokenCount))
+                stableSpeech = zip(previous.lazy.filter(Self.isSpoken), transcript.lazy.filter(Self.isSpoken))
+                    .prefix { $0 == $1 }.count
+            }
+            breaks = Self.sentenceEnds(transcript).compactMap { offset, spokenCount in
+                offset <= stableEnd || (spokenCount <= stableSpeech && priorEnds.contains(spokenCount)) ? offset : nil
+            }
         }
         let attributed = NSAttributedString(string: transcript, attributes: [.font: Self.font])
         let typesetter = CTTypesetterCreateWithAttributedString(attributed)
@@ -60,26 +75,74 @@ struct RollingPreview {
         var offset = 0
         var count = 0
         var nextBreak = breaks.startIndex
-        var visible: [Row] = []
+        var visible: [(row: Row, start: Int, stable: Bool)] = []
         while offset < text.length {
             while nextBreak < breaks.endIndex, breaks[nextBreak] <= offset { nextBreak += 1 }
             let nextSentence = nextBreak < breaks.endIndex ? breaks[nextBreak] : text.length
             let suggested = CTTypesetterSuggestLineBreak(typesetter, offset, Double(max(14, width)))
             let length = min(max(text.rangeOfComposedCharacterSequence(at: offset).length, suggested), nextSentence - offset)
-            let line = text.substring(with: NSRange(location: offset, length: length))
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let slice = text.substring(with: NSRange(location: offset, length: length))
+            let line = slice.trimmingCharacters(in: .whitespacesAndNewlines)
+            let start = offset + slice.prefix(while: \.isWhitespace).utf16.count
             offset += length
             if !line.isEmpty {
-                visible.append(Row(id: rowBase + count, text: line))
+                let row = Row(id: rowBase + count, text: line)
+                visible.append((row, start, offset <= (breaks.last ?? 0)))
                 if visible.count > 3 { visible.removeFirst() }
                 count += 1
             }
         }
 
         let advances = highWater > 0 && count > highWater
-        rows = visible
+        scrolls = rows.count == 3 && visible.count == 3 && visible.first?.row.id == rows[1].id
+        rows = visible.map(\.row)
+        stableRows = Set(visible.filter(\.stable).map(\.row.id))
+        if transcript != previous {
+            revision += 1
+            let changes = Self.changedOffsets(previous: previous.utf16.dropFirst(oldPrefix), current: transcript.utf16.dropFirst(stableEnd), start: stableEnd)
+            let candidates = visible.flatMap { entry in
+                var offset = 0
+                let line = Self.line(entry.row.text)
+                return entry.row.text.compactMap { character -> Glyph? in
+                    let start = offset
+                    offset += String(character).utf16.count
+                    guard changes.contains(entry.start + start), !character.isWhitespace else { return nil }
+                    let left = CTLineGetOffsetForStringIndex(line, start, nil)
+                    let right = CTLineGetOffsetForStringIndex(line, offset, nil)
+                    return Glyph(row: entry.row.id, character: character, centerX: (left + right) / 2)
+                }
+            }
+            glyphs = Array(candidates.suffix(VoiceParticleFlight.capacity))
+        } else {
+            glyphs = []
+        }
         highWater = max(highWater, count)
         return advances
+    }
+
+    static func line(_ text: String) -> CTLine {
+        CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: font]))
+    }
+
+    private static func changedOffsets(previous: String.UTF16View.SubSequence, current: String.UTF16View.SubSequence, start: Int) -> Set<Int> {
+        let previousTail = String(decoding: previous, as: UTF16.self)
+        let currentTail = String(decoding: current, as: UTF16.self)
+        let suffix = zip(previousTail.reversed(), currentTail.reversed()).prefix { $0 == $1 }.count
+        let oldMiddle = previousTail.dropLast(suffix)
+        let newMiddle = currentTail.dropLast(suffix)
+        let old = Array(oldMiddle.suffix(128))
+        let new = Array(newMiddle.suffix(128))
+        let inserted = Set(new.difference(from: old).insertions.compactMap { change in
+            if case .insert(let offset, _, _) = change { return offset }
+            return nil
+        })
+        var utf16Offset = start + newMiddle.utf16.count - new.reduce(0) { $0 + String($1).utf16.count }
+        var changes: Set<Int> = []
+        for (index, character) in new.enumerated() {
+            if inserted.contains(index) { changes.insert(utf16Offset) }
+            utf16Offset += String(character).utf16.count
+        }
+        return changes
     }
 
     private static func sentenceEnds(_ text: String) -> [(offset: Int, spokenCount: Int)] {
@@ -148,76 +211,83 @@ struct RollingPreview {
     }
 }
 
-struct RollingPreviewLines: View {
-    let text: String
-    let width: CGFloat
-    let reduceMotion: Bool
-    @State private var preview = RollingPreview()
-    private static let lineHeight: CGFloat = 18
+struct OverlayPreview {
+    static let lineHeight: CGFloat = 18
+    static let horizontalPadding: CGFloat = 24
+    static let verticalPadding: CGFloat = 14
+    private static let minimumWidth: CGFloat = 96
+    private static let widthStep: CGFloat = 12
+    private(set) var transcript = RollingPreview()
+    private(set) var width: CGFloat = 0
+    private var preferredWidth = minimumWidth
+    private var input = ""
+    private var maximumWidth: CGFloat = 0
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(preview.rows) { row in
-                let current = row.id == preview.rows.last?.id
-                PreviewLine(text: row.text, revealsChanges: current && !reduceMotion)
-                    .anchorPreference(key: VoiceParticleAnchors.self, value: .bounds) { anchor in
-                        VoiceParticleAnchors.Value(lines: reduceMotion ? [:] : [row.id: anchor])
-                    }
-                    .frame(height: Self.lineHeight)
-                    .opacity(current ? 1 : row.id == preview.rows.first?.id && preview.rows.count == 3 ? 0.49 : 0.72)
-                    .transition(.asymmetric(
-                        insertion: .offset(y: Self.lineHeight).combined(with: .opacity),
-                        removal: .offset(y: -Self.lineHeight).combined(with: .opacity)
-                    ))
-            }
+    var size: CGSize? {
+        guard width > 0, !transcript.rows.isEmpty else { return nil }
+        return CGSize(width: width, height: CGFloat(transcript.rows.count) * Self.lineHeight + Self.verticalPadding)
+    }
+
+    mutating func update(_ text: String, maximumWidth: CGFloat) -> Bool {
+        guard text != input || maximumWidth != self.maximumWidth else { return false }
+        input = text
+        self.maximumWidth = maximumWidth
+        if preferredWidth < maximumWidth {
+            let sample = text.hasPrefix("… ") ? text.dropFirst(2) : text[...]
+            let measured = sample.split(whereSeparator: \.isNewline).map {
+                CGFloat(CTLineGetTypographicBounds(RollingPreview.line(String($0)), nil, nil, nil))
+            }.max() ?? 0
+            let padded = measured + Self.horizontalPadding + 2
+            preferredWidth = max(preferredWidth, ceil(padded / Self.widthStep) * Self.widthStep)
         }
-        .frame(width: width, height: 3 * Self.lineHeight, alignment: .bottomLeading)
-        .clipped()
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(preview.rows.map(\.text).joined(separator: " "))
-        .accessibilityIdentifier("OptionTalkLivePreview")
-        .onChange(of: width, initial: true) { _, _ in
-            var resized = RollingPreview()
-            _ = resized.update(text, width: width)
-            preview = resized
-        }
-        .onChange(of: text) { _, current in
-            var updated = preview
-            let advances = updated.update(current, width: width)
-            withAnimation(advances && !reduceMotion ? .easeOut(duration: 0.2) : nil) { preview = updated }
-        }
+        width = min(preferredWidth, maximumWidth)
+        _ = transcript.update(text, width: max(1, width - Self.horizontalPadding))
+        return true
     }
 }
 
-private struct PreviewLine: View {
-    let text: String
-    let revealsChanges: Bool
-    @State private var stableWidth: CGFloat = 0
+struct RollingPreviewLines: View {
+    let preview: OverlayPreview
+    let reduceMotion: Bool
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        let label = Text(text)
-            .font(Font(RollingPreview.font))
-            .lineLimit(1)
-        if revealsChanges {
-            let prefix = stableWidth
-            label.keyframeAnimator(initialValue: 1.0, trigger: text) { content, opacity in
-                content.mask(alignment: .leading) {
-                    HStack(spacing: 0) {
-                        Rectangle().frame(width: prefix)
-                        Rectangle().opacity(opacity)
+        let rows = preview.transcript.rows
+        let width = max(1, preview.width - OverlayPreview.horizontalPadding)
+        let lineHeight = OverlayPreview.lineHeight
+        ZStack(alignment: .topLeading) {
+            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                let stable = preview.transcript.stableRows.contains(row.id)
+                Text(row.text)
+                    .font(Font(RollingPreview.font))
+                    .lineLimit(1)
+                    .foregroundStyle(tone(stable: stable))
+                    .contentTransition(.identity)
+                    .frame(width: width, height: lineHeight, alignment: .leading)
+                    .anchorPreference(key: VoiceParticleAnchors.self, value: .bounds) { anchor in
+                        VoiceParticleAnchors.Value(lines: reduceMotion ? [:] : [row.id: anchor])
                     }
-                }
-            } keyframes: { _ in
-                MoveKeyframe(0.74)
-                CubicKeyframe(1.0, duration: 0.13)
+                    .offset(y: CGFloat(index) * lineHeight)
+                    .transition(.asymmetric(
+                        insertion: .offset(y: lineHeight),
+                        removal: .offset(y: -lineHeight)
+                    ))
             }
-            .onChange(of: text) { previous, incoming in
-                let prefixLength = zip(previous, incoming).prefix { $0 == $1 }.reduce(0) { $0 + String($1.0).utf16.count }
-                let attributed = NSAttributedString(string: incoming, attributes: [.font: RollingPreview.font])
-                stableWidth = CTLineGetOffsetForStringIndex(CTLineCreateWithAttributedString(attributed), prefixLength, nil)
-            }
-        } else {
-            label
         }
+        .animation(reduceMotion || !preview.transcript.scrolls ? nil : .easeOut(duration: 0.18), value: rows.map(\.id))
+        .frame(width: width, height: CGFloat(rows.count) * lineHeight, alignment: .topLeading)
+        .clipped()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(rows.map(\.text).joined(separator: " "))
+        .accessibilityIdentifier("OptionTalkLivePreview")
+    }
+
+    private func tone(stable: Bool) -> Color {
+        let increased = contrast == .increased
+        if colorScheme == .dark {
+            return Color(white: stable ? 1 : increased ? 0.91 : 0.81)
+        }
+        return Color(white: stable ? 0.06 : increased ? 0.16 : 0.27)
     }
 }

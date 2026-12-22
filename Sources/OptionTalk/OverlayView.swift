@@ -7,11 +7,13 @@ struct OverlayView: View {
     @ObservedObject private var dictionary: DictionaryStore
     let companionControls: CompanionControls
     let size: CGSize
-    var compactLayout: CompactPanelLayout? = nil
+    let compactLayout: OverlayPanel.Layout?
+    let preview: OverlayPreview
     let resetPosition: () -> Void
     let updateChipState: (String) -> Void
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     private let forceReduceMotion: Bool
     private var reduceMotion: Bool { systemReduceMotion || forceReduceMotion }
@@ -20,7 +22,8 @@ struct OverlayView: View {
     @State private var meterLevel: CGFloat = 0
     private static let recordingGrowth: [CGFloat] = [3, 7, 11, 15, 11, 7, 3]
 
-    init(model: AppModel, companionControls: CompanionControls, size: CGSize, compactLayout: CompactPanelLayout? = nil,
+    init(model: AppModel, companionControls: CompanionControls, size: CGSize, compactLayout: OverlayPanel.Layout? = nil,
+         preview: OverlayPreview = OverlayPreview(),
          resetPosition: @escaping () -> Void, updateChipState: @escaping (String) -> Void = { _ in },
          forceReduceMotion: Bool = false) {
         self.model = model
@@ -28,6 +31,7 @@ struct OverlayView: View {
         self.companionControls = companionControls
         self.size = size
         self.compactLayout = compactLayout
+        self.preview = preview
         self.resetPosition = resetPosition
         self.updateChipState = updateChipState
         self.forceReduceMotion = forceReduceMotion
@@ -68,11 +72,10 @@ struct OverlayView: View {
                         return CGPoint(x: rect.midX, y: rect.minY)
                     }
                     let lines = anchors.lines.mapValues { geometry[$0] }
-                    let target = lines.keys.max().flatMap { row in
-                        lines[row].map { VoiceParticleFlight.Target(line: row, point: CGPoint(x: $0.maxX + 4, y: $0.midY)) }
+                    let targets = preview.transcript.glyphs.compactMap { glyph in
+                        lines[glyph.row].map { row in CGPoint(x: row.minX + glyph.centerX, y: row.midY) }
                     }
-                    VoiceParticleCanvas(level: model.recording ? AudioMeter.displayLevel(model.inputLevel) : 0,
-                                        tips: tips, lines: Array(lines.values), target: target)
+                    VoiceParticleCanvas(revision: preview.transcript.revision, tips: tips, targets: targets)
                         .id(id)
                 }
                 .allowsHitTesting(false)
@@ -88,7 +91,7 @@ struct OverlayView: View {
         } else if let layout = compactLayout {
             ZStack(alignment: .topLeading) {
                 if model.showsLivePreview, let preview = layout.preview {
-                    livePreview(width: preview.width)
+                    livePreview
                         .position(x: preview.midX - layout.frame.minX, y: layout.frame.maxY - preview.midY)
                 }
                 meter
@@ -100,15 +103,14 @@ struct OverlayView: View {
     }
 
     @ViewBuilder
-    private func livePreview(width: CGFloat) -> some View {
-        let label = RollingPreviewLines(text: model.preview, width: max(1, width - 24), reduceMotion: reduceMotion)
-            .foregroundStyle(colorScheme == .dark ? Color.white : Color.black)
-            .frame(width: width, height: CompactPanelLayout.previewHeight)
-        if reduceTransparency {
+    private var livePreview: some View {
+        let label = RollingPreviewLines(preview: preview, reduceMotion: reduceMotion)
+            .frame(width: preview.size?.width, height: preview.size?.height)
+        if reduceTransparency || contrast == .increased {
             label.background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
         } else {
             label
-                .background(Color(nsColor: .windowBackgroundColor).opacity(0.45), in: RoundedRectangle(cornerRadius: 14))
+                .background(Color(nsColor: .windowBackgroundColor).opacity(0.76), in: RoundedRectangle(cornerRadius: 14))
                 .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 14))
         }
     }
@@ -171,7 +173,7 @@ struct OverlayView: View {
             if model.machine.phase != .idle {
                 HStack(spacing: 6) {
                     meter.accessibilityHidden(true)
-                    if model.showsLivePreview { livePreview(width: size.width - CompactPanelLayout.chipSize.width - 26) }
+                    if model.showsLivePreview, preview.size != nil { livePreview }
                 }
             }
             companionControls
