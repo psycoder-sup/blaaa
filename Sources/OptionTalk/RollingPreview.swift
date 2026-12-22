@@ -12,7 +12,7 @@ struct RollingPreview {
         let row: Int
         let character: Character
         let bounds: Range<CGFloat>
-        var centerX: CGFloat { (bounds.lowerBound + bounds.upperBound) / 2 }
+        let start: Date
     }
 
     private struct SpokenCharacter {
@@ -27,6 +27,16 @@ struct RollingPreview {
     private(set) var stableRows: Set<Int> = []
     private(set) var glyphs: [Glyph] = []
     private(set) var revision = 0
+    private var fadeStarts: [Int: Date] = [:]
+    private static let fadeDuration = 0.26
+
+    var fadeEnd: Date? { glyphs.map(\.start).max()?.addingTimeInterval(Self.fadeDuration) }
+
+    static func ink(at date: Date, since start: Date) -> Double {
+        let progress = min(1, max(0, date.timeIntervalSince(start) / fadeDuration))
+        return 0.40 + 0.60 * progress * progress * (3 - 2 * progress)
+    }
+
     private(set) var scrolls = false
     private var window = ""
     private var earlier = ""
@@ -36,7 +46,7 @@ struct RollingPreview {
     private var breaks: [Int] = []
 
     /// Returns true when a new line advances past the current partial.
-    mutating func update(_ preview: String, width: CGFloat) -> Bool {
+    mutating func update(_ preview: String, width: CGFloat, now: Date = Date()) -> Bool {
         let rolled = preview.hasPrefix(Self.rollover)
         let incoming = rolled ? String(preview.dropFirst(Self.rollover.count)) : preview
         if layoutWidth == width, incoming == window, rolled || earlier.isEmpty { return false }
@@ -56,7 +66,6 @@ struct RollingPreview {
 
         let transcript = earlier + window
         let stablePrefix = zip(previous, transcript).prefix { $0 == $1 }
-        let oldPrefix = stablePrefix.reduce(0) { $0 + String($1.0).utf16.count }
         let stableEnd = stablePrefix.reduce(0) { $0 + String($1.1).utf16.count }
         if transcript != previous {
             var priorEnds: Set<Int> = []
@@ -98,24 +107,36 @@ struct RollingPreview {
         scrolls = rows.count == 3 && visible.count == 3 && visible.first?.row.id == rows[1].id
         rows = visible.map(\.row)
         stableRows = Set(visible.filter(\.stable).map(\.row.id))
-        if transcript != previous {
-            revision += 1
-            let changes = Self.changedOffsets(previous: previous.utf16.dropFirst(oldPrefix), current: transcript.utf16.dropFirst(stableEnd), start: stableEnd)
-            let candidates = visible.flatMap { entry in
-                var offset = 0
-                let line = Self.line(entry.row.text)
-                return entry.row.text.compactMap { character -> Glyph? in
-                    let start = offset
-                    offset += String(character).utf16.count
-                    guard changes.contains(entry.start + start), !character.isWhitespace else { return nil }
-                    let left = CTLineGetOffsetForStringIndex(line, start, nil)
-                    let right = CTLineGetOffsetForStringIndex(line, offset, nil)
-                    return Glyph(row: entry.row.id, character: character, bounds: min(left, right)..<max(left, right))
+        if transcript != previous { revision += 1 }
+        let changes = GraphemeChanges(previous: previous, current: transcript, prefix: stableEnd)
+        let candidates = visible.flatMap { entry in
+            var offset = 0
+            let line = Self.line(entry.row.text)
+            return entry.row.text.compactMap { character -> (Int, Int, Character, Range<CGFloat>, Date?)? in
+                let start = offset
+                offset += String(character).utf16.count
+                guard !character.isWhitespace else { return nil }
+                let position = entry.start + start
+                var fade: Date?
+                if let old = changes.previousOffset(for: position) {
+                    guard let retained = fadeStarts[old], now.timeIntervalSince(retained) < Self.fadeDuration
+                    else { return nil }
+                    fade = retained
                 }
+                let left = CTLineGetOffsetForStringIndex(line, start, nil)
+                let right = CTLineGetOffsetForStringIndex(line, offset, nil)
+                return (position, entry.row.id, character, min(left, right)..<max(left, right), fade)
             }
-            glyphs = Array(candidates.suffix(VoiceParticleFlight.capacity))
-        } else {
-            glyphs = []
+        }
+        fadeStarts.removeAll(keepingCapacity: true)
+        let newCount = candidates.count { $0.4 == nil }
+        let stagger = min(0.024, 0.16 / Double(max(1, newCount - 1)))
+        var nextStart = now
+        glyphs = candidates.map { position, row, character, bounds, retained in
+            let start = retained ?? nextStart
+            if retained == nil { nextStart = nextStart.addingTimeInterval(stagger) }
+            fadeStarts[position] = start
+            return Glyph(row: row, character: character, bounds: bounds, start: start)
         }
         highWater = max(highWater, count)
         return advances
@@ -125,25 +146,51 @@ struct RollingPreview {
         CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: font]))
     }
 
-    private static func changedOffsets(previous: String.UTF16View.SubSequence, current: String.UTF16View.SubSequence, start: Int) -> Set<Int> {
-        let previousTail = String(decoding: previous, as: UTF16.self)
-        let currentTail = String(decoding: current, as: UTF16.self)
-        let suffix = zip(previousTail.reversed(), currentTail.reversed()).prefix { $0 == $1 }.count
-        let oldMiddle = previousTail.dropLast(suffix)
-        let newMiddle = currentTail.dropLast(suffix)
-        let old = Array(oldMiddle.suffix(128))
-        let new = Array(newMiddle.suffix(128))
-        let inserted = Set(new.difference(from: old).insertions.compactMap { change in
-            if case .insert(let offset, _, _) = change { return offset }
-            return nil
-        })
-        var utf16Offset = start + newMiddle.utf16.count - new.reduce(0) { $0 + String($1).utf16.count }
-        var changes: Set<Int> = []
-        for (index, character) in new.enumerated() {
-            if inserted.contains(index) { changes.insert(utf16Offset) }
-            utf16Offset += String(character).utf16.count
+    private struct GraphemeChanges {
+        let prefix: Int
+        let suffixStart: Int
+        let lengthDelta: Int
+        let oldOffsets: [Int: Int]
+
+        init(previous: String, current: String, prefix: Int) {
+            self.prefix = prefix
+            let oldTail = String(decoding: previous.utf16.dropFirst(prefix), as: UTF16.self)
+            let newTail = String(decoding: current.utf16.dropFirst(prefix), as: UTF16.self)
+            let suffix = zip(oldTail.reversed(), newTail.reversed()).prefix { $0 == $1 }
+            let suffixWidth = suffix.reduce(0) { $0 + String($1.1).utf16.count }
+            let oldMiddle = oldTail.dropLast(suffix.count)
+            let newMiddle = newTail.dropLast(suffix.count)
+            let old = Array(oldMiddle.suffix(128))
+            let new = Array(newMiddle.suffix(128))
+            lengthDelta = previous.utf16.count - current.utf16.count
+            suffixStart = current.utf16.count - suffixWidth
+            let difference = new.difference(from: old)
+            let removed = Set(difference.removals.map {
+                if case .remove(let offset, _, _) = $0 { return offset }
+                preconditionFailure("Expected a removal")
+            })
+            let inserted = Set(difference.insertions.map {
+                if case .insert(let offset, _, _) = $0 { return offset }
+                preconditionFailure("Expected an insertion")
+            })
+            func offsets(_ characters: [Character], endingAt end: Int, excluding changes: Set<Int>) -> [Int] {
+                var position = end - characters.reduce(0) { $0 + String($1).utf16.count }
+                return characters.enumerated().compactMap { index, character in
+                    defer { position += String(character).utf16.count }
+                    return changes.contains(index) ? nil : position
+                }
+            }
+            oldOffsets = Dictionary(uniqueKeysWithValues: zip(
+                offsets(new, endingAt: suffixStart, excluding: inserted),
+                offsets(old, endingAt: suffixStart + lengthDelta, excluding: removed)
+            ))
         }
-        return changes
+
+        func previousOffset(for position: Int) -> Int? {
+            if position < prefix { return position }
+            if position >= suffixStart { return position + lengthDelta }
+            return oldOffsets[position]
+        }
     }
 
     private static func sentenceEnds(_ text: String) -> [(offset: Int, spokenCount: Int)] {
@@ -219,7 +266,6 @@ struct OverlayPreview {
     private static let minimumWidth: CGFloat = 96
     private static let widthStep: CGFloat = 12
     private(set) var transcript = RollingPreview()
-    private(set) var formation: GlyphFormation?
     private(set) var width: CGFloat = 0
     private var preferredWidth = minimumWidth
     private var input = ""
@@ -243,13 +289,7 @@ struct OverlayPreview {
             preferredWidth = max(preferredWidth, ceil(padded / Self.widthStep) * Self.widthStep)
         }
         width = min(preferredWidth, maximumWidth)
-        let previousRevision = transcript.revision
         _ = transcript.update(text, width: max(1, width - Self.horizontalPadding))
-        if transcript.glyphs.isEmpty {
-            formation = nil
-        } else if transcript.revision != previousRevision {
-            formation = GlyphFormation(glyphs: transcript.glyphs)
-        }
         return true
     }
 }
@@ -257,7 +297,7 @@ struct OverlayPreview {
 struct RollingPreviewLines: View {
     let preview: OverlayPreview
     let reduceMotion: Bool
-    let formation: GlyphFormation?
+    let animatesInk: Bool
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -275,9 +315,6 @@ struct RollingPreviewLines: View {
                     .contentTransition(.identity)
                     .frame(width: width, height: lineHeight, alignment: .leading)
                 formed(label, row: row.id)
-                    .anchorPreference(key: VoiceParticleAnchors.self, value: .bounds) { anchor in
-                        VoiceParticleAnchors.Value(lines: reduceMotion ? [:] : [row.id: anchor])
-                    }
                     .offset(y: CGFloat(index) * lineHeight)
                     .transition(.asymmetric(
                         insertion: .offset(y: lineHeight),
@@ -295,22 +332,19 @@ struct RollingPreviewLines: View {
 
     @ViewBuilder
     private func formed(_ label: some View, row: Int) -> some View {
-        if let formation,
-           formation.glyphs.contains(where: { $0.row == row }) {
-            let glyphs = formation.glyphs.enumerated().filter { $0.element.row == row }
-                .sorted { $0.element.bounds.lowerBound < $1.element.bounds.lowerBound }
+        let glyphs = preview.transcript.glyphs.filter { $0.row == row }.sorted { $0.bounds.lowerBound < $1.bounds.lowerBound }
+        if animatesInk, !glyphs.isEmpty {
             TimelineView(.animation(minimumInterval: 1.0 / 60)) { tick in
-                let elapsed = formation.elapsed(at: tick.date)
                 label.mask {
                     Canvas { context, size in
                         var edge: CGFloat = 0
-                        for (index, glyph) in glyphs {
+                        for glyph in glyphs {
                             let left = max(edge, min(size.width, glyph.bounds.lowerBound))
                             let right = max(left, min(size.width, glyph.bounds.upperBound))
                             let solid = CGRect(x: edge, y: 0, width: left - edge, height: size.height)
                             let forming = CGRect(x: left, y: 0, width: right - left, height: size.height)
                             context.fill(Path(solid), with: .color(.white))
-                            context.fill(Path(forming), with: .color(.white.opacity(GlyphFormation.ink(elapsed: elapsed, index: index))))
+                            context.fill(Path(forming), with: .color(.white.opacity(RollingPreview.ink(at: tick.date, since: glyph.start))))
                             edge = right
                         }
                         let tail = CGRect(x: edge, y: 0, width: size.width - edge, height: size.height)

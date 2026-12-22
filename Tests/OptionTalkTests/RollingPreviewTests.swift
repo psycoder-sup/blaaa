@@ -13,32 +13,41 @@ final class RollingPreviewTests: XCTestCase {
         XCTAssertTrue(preview.stableRows.isEmpty)
     }
 
-    func testFormationUsesOnlyNewGraphemesAcrossReflowAndCorrections() throws {
+    func testOngoingFadesKeepTheirStartAcrossReflowAndKoreanCorrection() throws {
+        let initial = Date(timeIntervalSince1970: 100)
+        let correction = initial.addingTimeInterval(0.06)
         var preview = RollingPreview()
-        _ = preview.update("한글 👩🏽‍💻", width: 80)
-        XCTAssertEqual(preview.glyphs.map(\.character), ["한", "글", "👩🏽‍💻"])
-        XCTAssertEqual(preview.glyphs.map(\.centerX), preview.glyphs.map(\.centerX).sorted())
-        let originalEmoji = try XCTUnwrap(preview.glyphs.last)
+        _ = preview.update("한글 👩🏽‍💻", width: 80, now: initial)
+        let original = Dictionary(uniqueKeysWithValues: preview.glyphs.map { ($0.character, $0.start) })
+        XCTAssertEqual(Set(original.keys), ["한", "글", "👩🏽‍💻"])
+        let priorFade = try XCTUnwrap(original["👩🏽‍💻"])
+        let visibleInk = RollingPreview.ink(at: correction, since: priorFade)
+        XCTAssertGreaterThan(visibleInk, 0.4)
+        XCTAssertLessThan(visibleInk, 1)
 
-        _ = preview.update("한결 👩🏽‍💻 다음", width: 100)
-        XCTAssertEqual(preview.glyphs.map(\.character), ["결", "다", "음"])
-        let correction = try XCTUnwrap(preview.glyphs.first)
-        XCTAssertGreaterThan(correction.centerX, 0)
-        XCTAssertLessThan(correction.centerX, originalEmoji.centerX)
+        _ = preview.update("한결 👩🏽‍💻 다음", width: 100, now: correction)
+        let revised = Dictionary(uniqueKeysWithValues: preview.glyphs.map { ($0.character, $0.start) })
+        XCTAssertEqual(revised["한"], original["한"])
+        XCTAssertEqual(revised["👩🏽‍💻"], priorFade)
+        XCTAssertNil(revised["글"])
+        XCTAssertEqual(revised["결"], correction)
+        XCTAssertLessThan(try XCTUnwrap(revised["다"]), try XCTUnwrap(revised["음"]))
 
-        _ = preview.update("한결 👩🏽‍💻 다음", width: 95)
-        XCTAssertTrue(preview.glyphs.isEmpty, "Reflow does not form existing text again")
-        _ = preview.update("한결 👩🏽‍💻", width: 95)
-        XCTAssertTrue(preview.glyphs.isEmpty, "Deletion does not form existing text again")
+        _ = preview.update("한결 👩🏽‍💻 다음", width: 95, now: correction.addingTimeInterval(0.02))
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: preview.glyphs.map { ($0.character, $0.start) }), revised)
+        _ = preview.update("한결 👩🏽‍💻", width: 95, now: correction.addingTimeInterval(1))
+        XCTAssertTrue(preview.glyphs.isEmpty, "Deletion cannot restart settled glyphs")
     }
 
-    func testFormationKeepsOnlyTheLatestVisibleCharactersInABurst() {
+    func testRapidInputFadesEveryVisibleGraphemeWithBoundedStagger() throws {
         var preview = RollingPreview()
+        let start = Date(timeIntervalSince1970: 100)
         let draft = String(repeating: "가나다라마바사아자차카타파하", count: 20)
-        _ = preview.update(draft, width: 120)
-        XCTAssertEqual(preview.glyphs.count, VoiceParticleFlight.capacity)
-        XCTAssertEqual(preview.glyphs.last?.row, preview.rows.last?.id)
-        XCTAssertEqual(String(preview.glyphs.map(\.character)), String(draft.suffix(VoiceParticleFlight.capacity)))
+        _ = preview.update(draft, width: 120, now: start)
+        XCTAssertEqual(preview.glyphs.map(\.character), preview.rows.flatMap { Array($0.text) })
+        let starts = preview.glyphs.map(\.start)
+        XCTAssertEqual(starts, starts.sorted())
+        XCTAssertLessThanOrEqual(try XCTUnwrap(starts.last).timeIntervalSince(start), 0.161)
         let revision = preview.revision
         XCTAssertFalse(preview.update(draft, width: 120))
         XCTAssertEqual(preview.revision, revision)

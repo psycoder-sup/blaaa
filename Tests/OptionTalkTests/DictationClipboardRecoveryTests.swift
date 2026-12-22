@@ -1,8 +1,71 @@
 import AppKit
+import Combine
 @testable import OptionTalk
 import XCTest
 
 @MainActor final class DictationClipboardRecoveryTests: XCTestCase {
+    func testConfirmedFallbackShowsAndDismissesNativeNoticeWithSettingsClosed() async throws {
+        _ = NSApplication.shared
+        let screen = try XCTUnwrap(NSScreen.screens.first)
+        for dismissWithNextSession in [false, true] {
+            let target = RecoveryTarget()
+            let fixture = try RecoveryFixture(capture: { target })
+            defer { fixture.close() }
+            let receiver = CompanionReceiver(captureCaret: { nil }, allowsInsertion: { false })
+            let panel = OverlayPanel(model: fixture.model,
+                                     companionControls: .init(receiver: receiver, toggle: {}, showCode: {}),
+                                     positionDefaults: nil, foregroundScreen: { screen },
+                                     shouldReduceMotion: { dismissWithNextSession })
+            panel.appearance = NSAppearance(named: .aqua)
+            panel.fitOnScreen()
+            XCTAssertFalse(panel.isVisible)
+            try await fixture.release()
+            fixture.speech.ready = true
+            try await waitForRecovery { target.attempts == 1 }
+            try await Task.sleep(for: .milliseconds(250))
+            XCTAssertEqual(fixture.recoveryEvents, 0)
+            XCTAssertEqual(fixture.pasteboard.writes, 0)
+            target.complete(.failure(TalkError("Insertion could not be confirmed")))
+            try await fixture.finish()
+            try fixture.assertRecovered()
+            XCTAssertEqual(fixture.recoveryEvents, 1)
+            XCTAssertEqual(fixture.pasteboard.writes, 1)
+            XCTAssertFalse(fixture.model.expanded)
+            XCTAssertTrue(panel.isVisible)
+            XCTAssertFalse(panel.isKeyWindow)
+            XCTAssertTrue(panel.ignoresMouseEvents)
+            XCTAssertEqual(panel.frame.midX, screen.visibleFrame.midX, accuracy: 0.01)
+            XCTAssertEqual(panel.frame.minY, screen.visibleFrame.minY + 18, accuracy: 0.01)
+            XCTAssertEqual(panel.frame.height, 54)
+
+            if !dismissWithNextSession, let path = ProcessInfo.processInfo.environment["BLAAA_NOTICE_EVIDENCE_DIR"] {
+                let directory = URL(fileURLWithPath: path, isDirectory: true)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                try await Task.sleep(for: .milliseconds(120))
+                let host = try XCTUnwrap(panel.contentView)
+                host.layoutSubtreeIfNeeded()
+                let image = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: image)
+                try XCTUnwrap(image.representation(using: .png, properties: [:]))
+                    .write(to: directory.appendingPathComponent("clipboard-recovery.png"))
+            }
+            if dismissWithNextSession {
+                fixture.model.holdButton(true)
+                try await waitForRecovery { fixture.model.recording && panel.frame.height != 54 }
+                XCTAssertFalse(panel.ignoresMouseEvents)
+                fixture.model.cancel()
+                fixture.model.holdButton(false)
+                panel.fitOnScreen()
+                XCTAssertFalse(panel.isVisible)
+            } else {
+                try await Task.sleep(for: .seconds(2))
+                XCTAssertTrue(panel.isVisible)
+                try await waitForRecovery { !panel.isVisible }
+            }
+            XCTAssertEqual(fixture.pasteboard.writes, 1)
+        }
+    }
+
     func testCaptureFailuresLeaveExactCorrectedTextReadyForManualPaste() async throws {
         for reason in ["No focused control", "Unsupported control", "Accessibility permission denied"] {
             let fixture = try RecoveryFixture(capture: { throw TalkError(reason) })
@@ -107,6 +170,7 @@ import XCTest
         XCTAssertEqual(fixture.pasteboard.writes, 1)
         XCTAssertNotEqual(fixture.model.status, AppModel.clipboardRecoveryStatus)
         XCTAssertTrue(fixture.model.error)
+        XCTAssertEqual(fixture.recoveryEvents, 0)
         XCTAssertNotEqual(fixture.board.string(forType: .string), RecoveryFixture.corrected)
     }
 
@@ -166,6 +230,8 @@ import XCTest
     let pasteboard: TrackingPasteboard
     let speech = RecoverySpeech()
     let model: AppModel
+    private(set) var recoveryEvents = 0
+    private var observation: AnyCancellable?
     private let protection = RecoveryProtection()
     var allowsRecovery: Bool {
         get { protection.allowed }
@@ -182,6 +248,7 @@ import XCTest
                                                allowsClipboardRecovery: { protection.allowed }),
                          dictionaryURL: directory.appendingPathComponent("dictionary.json"))
         model.armSessionFixture()
+        observation = model.clipboardRecovered.sink { [weak self] in self?.recoveryEvents += 1 }
         try model.dictionary.save(.init(spelling: "DemoKit", aliases: ["데모킷"]))
         board.clearContents()
         XCTAssertTrue(board.setString("previous copy", forType: .string))
@@ -225,12 +292,14 @@ import XCTest
 
     func assertRecovered() throws {
         XCTAssertFalse(model.error)
+        XCTAssertEqual(recoveryEvents, 1)
         XCTAssertEqual(model.status, "클립보드에 복사했습니다. ⌘V로 붙여넣으세요.")
         try assertManualPaste()
     }
 
     func assertPreserved(_ text: String) {
         XCTAssertNotEqual(model.status, AppModel.clipboardRecoveryStatus)
+        XCTAssertEqual(recoveryEvents, 0)
         XCTAssertEqual(board.string(forType: .string), text)
         XCTAssertEqual(pasteboard.writes, 0)
     }

@@ -1,11 +1,13 @@
 import AppKit
 import AVFoundation
+import Combine
 import Speech
 import SwiftUI
 import OptionTalkCore
 
 @MainActor final class AppModel: ObservableObject {
     static let clipboardRecoveryStatus = "클립보드에 복사했습니다. ⌘V로 붙여넣으세요."
+    let clipboardRecovered = PassthroughSubject<Void, Never>()
     @Published var status = "왼쪽 Option을 누른 채 말하세요"
     @Published var shortcut = OptionSide(rawValue: UserDefaults.standard.string(forKey: "optionSide") ?? "left") ?? .left {
         didSet {
@@ -450,6 +452,7 @@ import OptionTalkCore
                     return
                 }
                 _ = machine.finish(id); cancelResources(); status = message; error = false
+                if case .copied = result { clipboardRecovered.send() }
             } catch { if machine.id == id { fail(error.localizedDescription, id: id) } }
         }
     }

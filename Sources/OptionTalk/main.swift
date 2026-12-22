@@ -7,6 +7,7 @@ import BlaaaCompanionLink
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let model: AppModel
     var panel: OverlayPanel!
+    private var listeningPanel: OverlayPanel!
     private(set) var dictionaryWindow: DictionaryWindow?
     var testWindow: NSWindow?
     private(set) weak var testEditor: CompanionTestEditor?
@@ -77,8 +78,9 @@ import BlaaaCompanionLink
             Task { await model.runAudioFixture(url); NSApp.terminate(nil) }
             return
         }
-        panel = OverlayPanel(model: model, companionControls: companionControls(inTestWindow: false),
-                             lookupCaret: CaretGeometry.lookup)
+        let controls = companionControls(inTestWindow: false)
+        panel = OverlayPanel(model: model, companionControls: controls, isSettings: true)
+        listeningPanel = OverlayPanel(model: model, companionControls: controls, positionDefaults: nil)
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         dictationStatusSubscription = model.$status.map { $0 == AppModel.clipboardRecoveryStatus }
             .removeDuplicates().sink { [weak self] copied in
@@ -128,6 +130,7 @@ import BlaaaCompanionLink
     }
     func applicationDidChangeScreenParameters(_ notification: Notification) {
         panel?.fitOnScreen()
+        listeningPanel?.fitOnScreen()
     }
     @objc func quit() { NSApp.terminate(nil) }
     func configureDictionaryAccess(in menu: NSMenu) {

@@ -1,99 +1,80 @@
 import SwiftUI
 
-struct VoiceParticleAnchors: PreferenceKey {
-    struct Value {
-        var tips: [Int: Anchor<CGRect>] = [:]
-        var lines: [Int: Anchor<CGRect>] = [:]
-    }
+struct VoiceParticleTips: PreferenceKey {
+    static var defaultValue: [Int: Anchor<CGRect>] { [:] }
 
-    static var defaultValue: Value { Value() }
-
-    static func reduce(value: inout Value, nextValue: () -> Value) {
-        let next = nextValue()
-        value.tips.merge(next.tips) { _, latest in latest }
-        value.lines.merge(next.lines) { _, latest in latest }
+    static func reduce(value: inout [Int: Anchor<CGRect>], nextValue: () -> [Int: Anchor<CGRect>]) {
+        value.merge(nextValue()) { _, latest in latest }
     }
 }
 
-struct GlyphFormation {
-    private static let flight = 0.128
-    private static let stagger = 0.019
-    let glyphs: [RollingPreview.Glyph]
-    let start = Date()
-    var end: Date {
-        start.addingTimeInterval(Self.flight + Self.stagger * Double(max(0, glyphs.count - 1)))
-    }
-
-    func elapsed(at date: Date) -> Double { max(0, date.timeIntervalSince(start)) }
-
-    static func age(elapsed: Double, index: Int) -> Double {
-        (elapsed - Self.stagger * Double(index)) / Self.flight
-    }
-
-    static func ink(elapsed: Double, index: Int) -> Double {
-        let arrival = min(1, max(0, (age(elapsed: elapsed, index: index) - 0.72) / 0.28))
-        return 0.15 + 0.85 * arrival
-    }
-}
-
-struct VoiceParticleFlight {
-    struct Sample {
-        let point: CGPoint
+@MainActor final class VoiceParticleStream {
+    struct Particle {
+        let center: CGPoint
         let diameter: CGFloat
         let opacity: Double
-        let glintOpacity: Double
     }
 
-    static let capacity = 8
+    private static let interval = 0.045
+    private static let lifetime = 0.64
+    private let start: TimeInterval
+    private var envelope: [(time: TimeInterval, level: CGFloat)]
 
-    static func sample(elapsed: Double, index: Int, origin: CGPoint, target: CGPoint) -> Sample? {
-        let age = GlyphFormation.age(elapsed: elapsed, index: index)
-        guard age >= 0, age < 1 else { return nil }
-        let eased = pow(age, 1.15)
-        let bend = CGFloat(index.isMultiple(of: 2) ? 13 : -13)
-        let point = curve(t: eased, from: origin, to: target, bend: bend)
-        let opacity = min(1, age * 12) * min(1, (1 - age) * 7)
-        let glint = max(0, 1 - abs(age - 0.91) / 0.09) * 0.62
-        return Sample(point: point, diameter: 2.6 - 1.45 * eased, opacity: opacity, glintOpacity: glint)
+    init(level: CGFloat, at start: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        self.start = start
+        envelope = [(start, level)]
     }
 
-    private static func curve(t: CGFloat, from origin: CGPoint, to target: CGPoint, bend: CGFloat) -> CGPoint {
-        let u = 1 - t
-        let first = CGPoint(x: origin.x + bend, y: origin.y + (target.y - origin.y) * 0.35)
-        let second = CGPoint(x: target.x + bend, y: target.y)
-        return CGPoint(x: u * u * u * origin.x + 3 * u * u * t * first.x + 3 * u * t * t * second.x + t * t * t * target.x,
-                       y: u * u * u * origin.y + 3 * u * u * t * first.y + 3 * u * t * t * second.y + t * t * t * target.y)
+    func record(level: CGFloat, at time: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        envelope.append((time, level))
+        let cutoff = time - Self.lifetime
+        if let retained = envelope.lastIndex(where: { $0.time <= cutoff }), retained > 0 {
+            envelope.removeFirst(retained)
+        }
+    }
+
+    func particles(at time: TimeInterval, tips: [CGPoint], target: CGPoint) -> [Particle] {
+        guard !tips.isEmpty, time >= start else { return [] }
+        let latest = Int((time - start) / Self.interval)
+        let earliest = max(0, latest - Int(Self.lifetime / Self.interval))
+        return (earliest...latest).compactMap { index in
+            let emitted = start + Double(index) * Self.interval
+            let age = (time - emitted) / Self.lifetime
+            guard age >= 0, age < 1 else { return nil }
+            // Each particle carries the level heard at its own emission time.
+            let level = envelope.last { $0.time <= emitted }?.level ?? 0
+            let lane = index % tips.count
+            let tip = tips[lane]
+            let endX = target.x + (tip.x - target.x) * 0.23
+            let center = CGPoint(x: tip.x + (endX - tip.x) * age,
+                                 y: tip.y + (target.y - tip.y) * age)
+            let edgeOpacity = min(1, age * 18, (1 - age) * 3.8)
+            let diameter = (1.85 + level * 1.3) * (1 - 0.30 * age)
+            return Particle(center: center, diameter: diameter, opacity: (0.62 + 0.32 * level) * edgeOpacity)
+        }
     }
 }
 
 struct VoiceParticleCanvas: View {
-    let formation: GlyphFormation
+    let stream: VoiceParticleStream
     let tips: [CGPoint]
-    let targets: [CGPoint?]
+    let target: CGPoint
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        let blue = colorScheme == .dark ? Color(red: 0.60, green: 0.85, blue: 1) :
-            Color(red: 0.16, green: 0.43, blue: 0.70)
-        let strength = contrast == .increased ? 0.55 : 1.0
-        return TimelineView(.animation(minimumInterval: 1.0 / 60)) { tick in
-            let elapsed = formation.elapsed(at: tick.date)
+        let blue = colorScheme == .dark ? Color(red: 0.65, green: 0.87, blue: 1) :
+            Color(red: 0.12, green: 0.39, blue: 0.69)
+        let strength = contrast == .increased ? 0.72 : 1.0
+        TimelineView(.animation(minimumInterval: 1.0 / 30)) { tick in
+            let time = ProcessInfo.processInfo.systemUptime + tick.date.timeIntervalSinceNow
+            let particles = stream.particles(at: time, tips: tips, target: target)
             Canvas { context, _ in
-                guard !tips.isEmpty else { return }
-                for (index, point) in targets.enumerated() {
-                    guard let target = point else { continue }
-                    let tip = tips[(index * 3 + 2) % tips.count]
-                    guard let mote = VoiceParticleFlight.sample(elapsed: elapsed, index: index, origin: tip, target: target)
-                    else { continue }
-                    let radius = mote.diameter / 2
-                    let rect = CGRect(x: mote.point.x - radius, y: mote.point.y - radius,
-                                      width: mote.diameter, height: mote.diameter)
-                    context.fill(Path(ellipseIn: rect), with: .color(blue.opacity(mote.opacity * strength)))
-                    if mote.glintOpacity > 0 {
-                        let glow = CGRect(x: target.x - 2.5, y: target.y - 2.5, width: 5, height: 5)
-                        context.stroke(Path(ellipseIn: glow), with: .color(blue.opacity(mote.glintOpacity * strength)))
-                    }
+                for particle in particles {
+                    let radius = particle.diameter / 2
+                    let rect = CGRect(x: particle.center.x - radius, y: particle.center.y - radius,
+                                      width: particle.diameter, height: particle.diameter)
+                    context.fill(Path(ellipseIn: rect), with: .color(blue.opacity(particle.opacity * strength)))
                 }
             }
         }

@@ -3,33 +3,36 @@ import CoreGraphics
 import XCTest
 
 final class VoiceParticlesTests: XCTestCase {
-    func testMoteTravelsFromDotAndConvergesOnItsGlyph() throws {
-        let dot = CGPoint(x: 40, y: 65)
-        let glyph = CGPoint(x: 150, y: 22)
-        for target in [glyph, CGPoint(x: 22, y: 120)] {
-            let start = try XCTUnwrap(VoiceParticleFlight.sample(elapsed: 0, index: 0, origin: dot, target: target))
-            let middle = try XCTUnwrap(VoiceParticleFlight.sample(elapsed: 0.060, index: 0, origin: dot, target: target))
-            let end = try XCTUnwrap(VoiceParticleFlight.sample(elapsed: 0.120, index: 0, origin: dot, target: target))
-            XCTAssertEqual(start.point, dot)
-            XCTAssertNotEqual(middle.point, start.point)
-            XCTAssertEqual(end.point.x, target.x, accuracy: 4)
-            XCTAssertEqual(end.point.y, target.y, accuracy: 3)
-            XCTAssertLessThan(end.diameter, start.diameter)
-            XCTAssertGreaterThan(end.glintOpacity, 0)
+    @MainActor func testSignalIsBoundedAndContinuousThroughSilence() {
+        let stream = VoiceParticleStream(level: 0, at: 0)
+        let tip = CGPoint(x: 40, y: 65)
+        let target = CGPoint(x: 42, y: 26)
+
+        for tick in 1...600 {
+            let particles = stream.particles(at: Double(tick) / 60, tips: [tip], target: target)
+            XCTAssertTrue(particles.contains { $0.opacity >= 0.24 })
+            XCTAssertLessThanOrEqual(particles.count, 15)
+            XCTAssertTrue(particles.allSatisfy {
+                (tip.x...target.x).contains($0.center.x) && (target.y...tip.y).contains($0.center.y)
+            })
         }
     }
 
-    func testStaggeredGlyphsFinishWithinOneBurst() {
-        let dot = CGPoint(x: 40, y: 65)
-        let glyph = CGPoint(x: 150, y: 22)
-        let last = VoiceParticleFlight.capacity - 1
-        XCTAssertNotNil(VoiceParticleFlight.sample(elapsed: 0.060, index: 0, origin: dot, target: glyph))
-        XCTAssertNil(VoiceParticleFlight.sample(elapsed: 0.060, index: last, origin: dot, target: glyph))
-        XCTAssertEqual(GlyphFormation.ink(elapsed: 0.120, index: 0), 0.81, accuracy: 0.02)
-        XCTAssertEqual(GlyphFormation.ink(elapsed: 0.120, index: last), 0.15, accuracy: 0.01)
-        for index in 0...last {
-            XCTAssertNil(VoiceParticleFlight.sample(elapsed: 0.270, index: index, origin: dot, target: glyph))
-            XCTAssertEqual(GlyphFormation.ink(elapsed: 0.270, index: index), 1)
+    @MainActor func testLoudPulseTravelsUpwardThroughQuietParticles() throws {
+        let stream = VoiceParticleStream(level: 0, at: 0)
+        let tip = CGPoint(x: 40, y: 65)
+        let target = CGPoint(x: 42, y: 26)
+        stream.record(level: 1, at: 2)
+        stream.record(level: 0, at: 2.18)
+
+        func loudY(at time: Double) throws -> CGFloat {
+            let particles = stream.particles(at: time, tips: [tip], target: target)
+            let loud = particles.filter { $0.diameter > 2 }
+            XCTAssertFalse(loud.isEmpty)
+            XCTAssertTrue(particles.contains { $0.diameter < 1.85 && $0.opacity > 0.3 })
+            return try XCTUnwrap(loud.first).center.y
         }
+        XCTAssertGreaterThan(try loudY(at: 2.19), try loudY(at: 2.43))
+        XCTAssertTrue(stream.particles(at: 2.9, tips: [tip], target: target).allSatisfy { $0.diameter < 2 })
     }
 }

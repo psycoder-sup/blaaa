@@ -9,6 +9,8 @@ struct OverlayView: View {
     let size: CGSize
     let compactLayout: OverlayPanel.Layout?
     let preview: OverlayPreview
+    let signal: VoiceParticleStream?
+    let showsClipboardNotice: Bool
     let resetPosition: () -> Void
     let updateChipState: (String) -> Void
     @Environment(\.colorScheme) private var colorScheme
@@ -20,12 +22,12 @@ struct OverlayView: View {
     @State private var showPermissionDiagnostic = false
     @State private var rawTranscriptID: UUID?
     @State private var meterLevel: CGFloat = 0
-    @State private var completedFormation: Date?
+    @State private var completedFade: Date?
     private static let recordingGrowth: [CGFloat] = [3, 7, 11, 15, 11, 7, 3]
 
     init(model: AppModel, companionControls: CompanionControls, size: CGSize, compactLayout: OverlayPanel.Layout? = nil,
-         preview: OverlayPreview = OverlayPreview(),
-         resetPosition: @escaping () -> Void, updateChipState: @escaping (String) -> Void = { _ in },
+         preview: OverlayPreview = OverlayPreview(), signal: VoiceParticleStream? = nil,
+         showsClipboardNotice: Bool = false, resetPosition: @escaping () -> Void, updateChipState: @escaping (String) -> Void = { _ in },
          forceReduceMotion: Bool = false) {
         self.model = model
         dictionary = model.dictionary
@@ -33,6 +35,8 @@ struct OverlayView: View {
         self.size = size
         self.compactLayout = compactLayout
         self.preview = preview
+        self.signal = signal
+        self.showsClipboardNotice = showsClipboardNotice
         self.resetPosition = resetPosition
         self.updateChipState = updateChipState
         self.forceReduceMotion = forceReduceMotion
@@ -65,41 +69,51 @@ struct OverlayView: View {
     }
 
     var body: some View {
-        panelContent.overlayPreferenceValue(VoiceParticleAnchors.self) { anchors in
-            if let formation = activeFormation {
+        panelContent.overlayPreferenceValue(VoiceParticleTips.self) { anchors in
+            if model.recording, !reduceMotion, let signal, let layout = compactLayout,
+               let target = layout.signalTarget {
                 GeometryReader { geometry in
-                    let tips = anchors.tips.sorted { $0.key < $1.key }.map {
-                        let rect = geometry[$0.value]
-                        return CGPoint(x: rect.midX, y: rect.minY)
+                    let tips = (2...4).compactMap { index in
+                        anchors[index].map {
+                            let rect = geometry[$0]
+                            return CGPoint(x: rect.midX, y: rect.minY)
+                        }
                     }
-                    let lines = anchors.lines.mapValues { geometry[$0] }
-                    let targets = formation.glyphs.map { glyph in
-                        lines[glyph.row].map { row in CGPoint(x: row.minX + glyph.centerX, y: row.midY) }
-                    }
-                    VoiceParticleCanvas(formation: formation, tips: tips, targets: targets)
+                    VoiceParticleCanvas(stream: signal, tips: tips,
+                                        target: CGPoint(x: target.x - layout.frame.minX,
+                                                        y: layout.frame.maxY - target.y))
                 }
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
             }
         }
-        .task(id: activeFormation?.start) {
-            guard let formation = activeFormation else { return }
-            try? await Task.sleep(for: .seconds(max(0, formation.end.timeIntervalSinceNow)))
+        .task(id: fadeEnd) {
+            guard let end = fadeEnd else { return }
+            try? await Task.sleep(for: .seconds(max(0, end.timeIntervalSinceNow)))
             guard !Task.isCancelled else { return }
-            completedFormation = formation.start
+            completedFade = end
         }
     }
 
-    private var activeFormation: GlyphFormation? {
-        guard model.showsLivePreview, !reduceMotion, let formation = preview.formation,
-              completedFormation != formation.start else { return nil }
-        return formation
+    private var fadeEnd: Date? {
+        guard model.showsLivePreview, !reduceMotion, let end = preview.transcript.fadeEnd,
+              completedFade != end else { return nil }
+        return end
     }
 
     @ViewBuilder
     private var panelContent: some View {
-        if model.expanded {
-            expandedPanel
+        if showsClipboardNotice {
+            let shape = RoundedRectangle(cornerRadius: 14)
+            Text("클립보드에 복사했어요. ⌘V로 붙여넣으세요.")
+                .font(.system(size: 14, weight: .medium))
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 12)
+                .frame(width: size.width - 4, height: size.height - 4)
+                .background(Color(nsColor: .windowBackgroundColor), in: shape)
+                .overlay { shape.strokeBorder(.primary.opacity(0.16)) }
+                .frame(width: size.width, height: size.height)
+                .accessibilityIdentifier("OptionTalkClipboardNotice")
         } else if let layout = compactLayout {
             ZStack(alignment: .topLeading) {
                 if model.showsLivePreview, let preview = layout.preview {
@@ -111,12 +125,14 @@ struct OverlayView: View {
             }
             .frame(width: size.width, height: size.height)
             .onChange(of: chipState, initial: true) { _, state in updateChipState(state) }
+        } else if model.expanded {
+            expandedPanel
         }
     }
 
     @ViewBuilder
     private var livePreview: some View {
-        let label = RollingPreviewLines(preview: preview, reduceMotion: reduceMotion, formation: activeFormation)
+        let label = RollingPreviewLines(preview: preview, reduceMotion: reduceMotion, animatesInk: fadeEnd != nil)
             .frame(width: preview.size?.width, height: preview.size?.height)
         if reduceTransparency || contrast == .increased {
             label.background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
@@ -159,8 +175,8 @@ struct OverlayView: View {
                 let height = 4 + meterLevel * Self.recordingGrowth[index]
                 Capsule(style: .circular)
                     .frame(width: 4, height: height)
-                    .anchorPreference(key: VoiceParticleAnchors.self, value: .bounds) { anchor in
-                        VoiceParticleAnchors.Value(tips: model.recording && !reduceMotion ? [index: anchor] : [:])
+                    .anchorPreference(key: VoiceParticleTips.self, value: .bounds) { anchor in
+                        model.recording && !reduceMotion && (2...4).contains(index) ? [index: anchor] : [:]
                     }
                     .frame(width: 8, height: 19)
             }
@@ -182,12 +198,6 @@ struct OverlayView: View {
             HoldToTalkButton { model.holdButton($0) }
                 .frame(height: 34)
                 .help("누르고 있는 동안 녹음합니다. 놓는 순간의 입력 커서를 사용합니다.")
-            if model.machine.phase != .idle {
-                HStack(spacing: 6) {
-                    meter.accessibilityHidden(true)
-                    if model.showsLivePreview, preview.size != nil { livePreview }
-                }
-            }
             companionControls
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
