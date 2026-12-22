@@ -20,6 +20,7 @@ struct OverlayView: View {
     @State private var showPermissionDiagnostic = false
     @State private var rawTranscriptID: UUID?
     @State private var meterLevel: CGFloat = 0
+    @State private var completedFormation: Date?
     private static let recordingGrowth: [CGFloat] = [3, 7, 11, 15, 11, 7, 3]
 
     init(model: AppModel, companionControls: CompanionControls, size: CGSize, compactLayout: OverlayPanel.Layout? = nil,
@@ -65,23 +66,34 @@ struct OverlayView: View {
 
     var body: some View {
         panelContent.overlayPreferenceValue(VoiceParticleAnchors.self) { anchors in
-            if let id = model.machine.id, !reduceMotion {
+            if let formation = activeFormation {
                 GeometryReader { geometry in
                     let tips = anchors.tips.sorted { $0.key < $1.key }.map {
                         let rect = geometry[$0.value]
                         return CGPoint(x: rect.midX, y: rect.minY)
                     }
                     let lines = anchors.lines.mapValues { geometry[$0] }
-                    let targets = preview.transcript.glyphs.compactMap { glyph in
+                    let targets = formation.glyphs.map { glyph in
                         lines[glyph.row].map { row in CGPoint(x: row.minX + glyph.centerX, y: row.midY) }
                     }
-                    VoiceParticleCanvas(revision: preview.transcript.revision, tips: tips, targets: targets)
-                        .id(id)
+                    VoiceParticleCanvas(formation: formation, tips: tips, targets: targets)
                 }
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
             }
         }
+        .task(id: activeFormation?.start) {
+            guard let formation = activeFormation else { return }
+            try? await Task.sleep(for: .seconds(max(0, formation.end.timeIntervalSinceNow)))
+            guard !Task.isCancelled else { return }
+            completedFormation = formation.start
+        }
+    }
+
+    private var activeFormation: GlyphFormation? {
+        guard model.showsLivePreview, !reduceMotion, let formation = preview.formation,
+              completedFormation != formation.start else { return nil }
+        return formation
     }
 
     @ViewBuilder
@@ -104,7 +116,7 @@ struct OverlayView: View {
 
     @ViewBuilder
     private var livePreview: some View {
-        let label = RollingPreviewLines(preview: preview, reduceMotion: reduceMotion)
+        let label = RollingPreviewLines(preview: preview, reduceMotion: reduceMotion, formation: activeFormation)
             .frame(width: preview.size?.width, height: preview.size?.height)
         if reduceTransparency || contrast == .increased {
             label.background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 14))

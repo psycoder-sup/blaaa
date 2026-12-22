@@ -15,6 +15,27 @@ struct VoiceParticleAnchors: PreferenceKey {
     }
 }
 
+struct GlyphFormation {
+    private static let flight = 0.128
+    private static let stagger = 0.019
+    let glyphs: [RollingPreview.Glyph]
+    let start = Date()
+    var end: Date {
+        start.addingTimeInterval(Self.flight + Self.stagger * Double(max(0, glyphs.count - 1)))
+    }
+
+    func elapsed(at date: Date) -> Double { max(0, date.timeIntervalSince(start)) }
+
+    static func age(elapsed: Double, index: Int) -> Double {
+        (elapsed - Self.stagger * Double(index)) / Self.flight
+    }
+
+    static func ink(elapsed: Double, index: Int) -> Double {
+        let arrival = min(1, max(0, (age(elapsed: elapsed, index: index) - 0.72) / 0.28))
+        return 0.15 + 0.85 * arrival
+    }
+}
+
 struct VoiceParticleFlight {
     struct Sample {
         let point: CGPoint
@@ -25,9 +46,8 @@ struct VoiceParticleFlight {
 
     static let capacity = 8
 
-    static func sample(progress: Double, index: Int, origin: CGPoint, target: CGPoint) -> Sample? {
-        let delay = Double(index % capacity) * 0.024
-        let age = (progress - delay) / 0.81
+    static func sample(elapsed: Double, index: Int, origin: CGPoint, target: CGPoint) -> Sample? {
+        let age = GlyphFormation.age(elapsed: elapsed, index: index)
         guard age >= 0, age < 1 else { return nil }
         let eased = pow(age, 1.15)
         let bend = CGFloat(index.isMultiple(of: 2) ? 13 : -13)
@@ -47,9 +67,9 @@ struct VoiceParticleFlight {
 }
 
 struct VoiceParticleCanvas: View {
-    let revision: Int
+    let formation: GlyphFormation
     let tips: [CGPoint]
-    let targets: [CGPoint]
+    let targets: [CGPoint?]
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -57,12 +77,14 @@ struct VoiceParticleCanvas: View {
         let blue = colorScheme == .dark ? Color(red: 0.60, green: 0.85, blue: 1) :
             Color(red: 0.16, green: 0.43, blue: 0.70)
         let strength = contrast == .increased ? 0.55 : 1.0
-        return Color.clear.keyframeAnimator(initialValue: 1.0, trigger: revision) { _, progress in
+        return TimelineView(.animation(minimumInterval: 1.0 / 60)) { tick in
+            let elapsed = formation.elapsed(at: tick.date)
             Canvas { context, _ in
-                guard !tips.isEmpty, progress < 1 else { return }
-                for (index, target) in targets.prefix(VoiceParticleFlight.capacity).enumerated() {
+                guard !tips.isEmpty else { return }
+                for (index, point) in targets.enumerated() {
+                    guard let target = point else { continue }
                     let tip = tips[(index * 3 + 2) % tips.count]
-                    guard let mote = VoiceParticleFlight.sample(progress: progress, index: index, origin: tip, target: target)
+                    guard let mote = VoiceParticleFlight.sample(elapsed: elapsed, index: index, origin: tip, target: target)
                     else { continue }
                     let radius = mote.diameter / 2
                     let rect = CGRect(x: mote.point.x - radius, y: mote.point.y - radius,
@@ -74,9 +96,6 @@ struct VoiceParticleCanvas: View {
                     }
                 }
             }
-        } keyframes: { _ in
-            MoveKeyframe(0)
-            LinearKeyframe(1, duration: 0.24)
         }
     }
 }

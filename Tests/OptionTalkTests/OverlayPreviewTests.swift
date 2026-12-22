@@ -67,6 +67,102 @@ final class OverlayPreviewTests: XCTestCase {
         }
     }
 
+    @MainActor func testNativeGlyphInkFormsOnArrivalWithoutRepaintingUnchangedLetters() async throws {
+        _ = NSApplication.shared
+        let speech = OverlayFixtureSpeech()
+        let model = AppModel(sessionFixture: .init(pid: 0, allowPaste: false, makeSpeech: { speech }),
+                             useNano: false, saveNanoPreference: { _ in })
+        defer { model.shutdown() }
+        let receiver = CompanionReceiver(captureCaret: { nil }, allowsInsertion: { false })
+        let controls = CompanionControls(receiver: receiver, toggle: {}, showCode: {})
+        let directory = ProcessInfo.processInfo.environment["BLAAA_OVERLAY_EVIDENCE_DIR"].map {
+            URL(fileURLWithPath: $0, isDirectory: true)
+        }
+        if let directory {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+
+        let motionModes = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? [true] : [false, true]
+        for reduceMotion in motionModes {
+            let panel = OverlayPanel(model: model, companionControls: controls, positionDefaults: nil,
+                                     shouldReduceMotion: { reduceMotion })
+            panel.appearance = NSAppearance(named: .aqua)
+            model.holdButton(true)
+            try await waitFor { model.recording && panel.isVisible }
+            let host = try XCTUnwrap(panel.contentView)
+
+            func capture(_ text: String, named name: String) async throws -> [[Int]] {
+                speech.update?(text)
+                panel.fitOnScreen()
+                XCTAssertEqual(panel.frame.height, 68, "The full one-line layout is available before the ink forms")
+                var bitmaps: [NSBitmapImageRep] = []
+                for _ in 0..<24 {
+                    try await Task.sleep(for: .milliseconds(12))
+                    host.layoutSubtreeIfNeeded()
+                    let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                    host.cacheDisplay(in: host.bounds, to: bitmap)
+                    bitmaps.append(bitmap)
+                }
+                if let directory {
+                    for (index, frame) in bitmaps.enumerated() {
+                        let png = try XCTUnwrap(frame.representation(using: .png, properties: [:]))
+                        let file = "ink-\(name)-\(String(format: "%02d", index)).png"
+                        try png.write(to: directory.appendingPathComponent(file))
+                    }
+                }
+                return bitmaps.map { image in
+                    let scale = CGFloat(image.pixelsWide) / image.size.width
+                    let advance = ("안" as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 14, weight: .medium)]).width
+                    return (0..<5).map { index in
+                        var ink = 0
+                        for x in Int((14 + CGFloat(index) * advance) * scale)..<Int((14 + CGFloat(index + 1) * advance) * scale) {
+                            for y in Int(8 * scale)..<Int(27 * scale) {
+                                guard let color = image.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
+                                      color.alphaComponent > 0.7,
+                                      max(color.redComponent, color.greenComponent, color.blueComponent) < 0.63,
+                                      abs(color.redComponent - color.blueComponent) < 0.05 else { continue }
+                                ink += 1
+                            }
+                        }
+                        return ink
+                    }
+                }
+            }
+
+            let first = try await capture("안녕하세요", named: reduceMotion ? "05-reduced" : "01-first")
+            let settled = try XCTUnwrap(first.last)
+            XCTAssertTrue(settled.allSatisfy { $0 > 25 }, "Real strokes must be present after arrival: \(settled)")
+            if reduceMotion {
+                XCTAssertEqual(first.first, settled, "Reduce Motion paints the full first frame")
+            } else {
+                XCTAssertTrue(zip(first[0], settled).allSatisfy { Double($0) < 0.30 * Double($1) })
+                let during = try XCTUnwrap(first.first { Double($0[0]) > 0.65 * Double(settled[0]) && Double($0[4]) < 0.30 * Double(settled[4]) },
+                                           "The leading letter must form while the last is still faint")
+                print("Initial glyph stroke counts before, during and after: \(first[0]), \(during), \(settled)")
+                let correction = try await capture("안녕하세유", named: "02-correction")
+                let corrected = try XCTUnwrap(correction.last)
+                print("Correction glyph stroke counts before and after: \(correction[0]), \(corrected)")
+                XCTAssertTrue(zip(correction[0].prefix(4), corrected.prefix(4)).allSatisfy { abs($0 - $1) <= 3 })
+                XCTAssertLessThan(Double(correction[0][4]), 0.30 * Double(corrected[4]))
+                XCTAssertGreaterThan(corrected[4], 25)
+                let repeated = try await capture("안녕하세유", named: "03-unchanged")
+                XCTAssertTrue(repeated.allSatisfy { $0 == corrected }, "An unchanged partial must not replay the formation")
+
+                model.cancel()
+                model.holdButton(false)
+                try await waitFor { !panel.isVisible }
+                model.holdButton(true)
+                try await waitFor { model.recording && panel.isVisible }
+                let reset = try await capture("안녕하세유", named: "04-reset")
+                XCTAssertTrue(zip(reset[0], corrected).allSatisfy { Double($0) < 0.30 * Double($1) })
+                XCTAssertEqual(reset.last, corrected, "The next session forms the whole phrase again")
+            }
+            model.cancel()
+            model.holdButton(false)
+            try await waitFor { !panel.isVisible }
+        }
+    }
+
     @MainActor func testCaptureNativePreviewSequence() async throws {
         guard let path = ProcessInfo.processInfo.environment["BLAAA_OVERLAY_EVIDENCE_DIR"] else {
             throw XCTSkip("Set BLAAA_OVERLAY_EVIDENCE_DIR to capture synthetic frames")

@@ -11,7 +11,8 @@ struct RollingPreview {
     struct Glyph: Equatable {
         let row: Int
         let character: Character
-        let centerX: CGFloat
+        let bounds: Range<CGFloat>
+        var centerX: CGFloat { (bounds.lowerBound + bounds.upperBound) / 2 }
     }
 
     private struct SpokenCharacter {
@@ -109,7 +110,7 @@ struct RollingPreview {
                     guard changes.contains(entry.start + start), !character.isWhitespace else { return nil }
                     let left = CTLineGetOffsetForStringIndex(line, start, nil)
                     let right = CTLineGetOffsetForStringIndex(line, offset, nil)
-                    return Glyph(row: entry.row.id, character: character, centerX: (left + right) / 2)
+                    return Glyph(row: entry.row.id, character: character, bounds: min(left, right)..<max(left, right))
                 }
             }
             glyphs = Array(candidates.suffix(VoiceParticleFlight.capacity))
@@ -218,6 +219,7 @@ struct OverlayPreview {
     private static let minimumWidth: CGFloat = 96
     private static let widthStep: CGFloat = 12
     private(set) var transcript = RollingPreview()
+    private(set) var formation: GlyphFormation?
     private(set) var width: CGFloat = 0
     private var preferredWidth = minimumWidth
     private var input = ""
@@ -241,7 +243,13 @@ struct OverlayPreview {
             preferredWidth = max(preferredWidth, ceil(padded / Self.widthStep) * Self.widthStep)
         }
         width = min(preferredWidth, maximumWidth)
+        let previousRevision = transcript.revision
         _ = transcript.update(text, width: max(1, width - Self.horizontalPadding))
+        if transcript.glyphs.isEmpty {
+            formation = nil
+        } else if transcript.revision != previousRevision {
+            formation = GlyphFormation(glyphs: transcript.glyphs)
+        }
         return true
     }
 }
@@ -249,6 +257,7 @@ struct OverlayPreview {
 struct RollingPreviewLines: View {
     let preview: OverlayPreview
     let reduceMotion: Bool
+    let formation: GlyphFormation?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -259,12 +268,13 @@ struct RollingPreviewLines: View {
         ZStack(alignment: .topLeading) {
             ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                 let stable = preview.transcript.stableRows.contains(row.id)
-                Text(row.text)
+                let label = Text(row.text)
                     .font(Font(RollingPreview.font))
                     .lineLimit(1)
                     .foregroundStyle(tone(stable: stable))
                     .contentTransition(.identity)
                     .frame(width: width, height: lineHeight, alignment: .leading)
+                formed(label, row: row.id)
                     .anchorPreference(key: VoiceParticleAnchors.self, value: .bounds) { anchor in
                         VoiceParticleAnchors.Value(lines: reduceMotion ? [:] : [row.id: anchor])
                     }
@@ -281,6 +291,36 @@ struct RollingPreviewLines: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(rows.map(\.text).joined(separator: " "))
         .accessibilityIdentifier("OptionTalkLivePreview")
+    }
+
+    @ViewBuilder
+    private func formed(_ label: some View, row: Int) -> some View {
+        if let formation,
+           formation.glyphs.contains(where: { $0.row == row }) {
+            let glyphs = formation.glyphs.enumerated().filter { $0.element.row == row }
+                .sorted { $0.element.bounds.lowerBound < $1.element.bounds.lowerBound }
+            TimelineView(.animation(minimumInterval: 1.0 / 60)) { tick in
+                let elapsed = formation.elapsed(at: tick.date)
+                label.mask {
+                    Canvas { context, size in
+                        var edge: CGFloat = 0
+                        for (index, glyph) in glyphs {
+                            let left = max(edge, min(size.width, glyph.bounds.lowerBound))
+                            let right = max(left, min(size.width, glyph.bounds.upperBound))
+                            let solid = CGRect(x: edge, y: 0, width: left - edge, height: size.height)
+                            let forming = CGRect(x: left, y: 0, width: right - left, height: size.height)
+                            context.fill(Path(solid), with: .color(.white))
+                            context.fill(Path(forming), with: .color(.white.opacity(GlyphFormation.ink(elapsed: elapsed, index: index))))
+                            edge = right
+                        }
+                        let tail = CGRect(x: edge, y: 0, width: size.width - edge, height: size.height)
+                        context.fill(Path(tail), with: .color(.white))
+                    }
+                }
+            }
+        } else {
+            label
+        }
     }
 
     private func tone(stable: Bool) -> Color {
