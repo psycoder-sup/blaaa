@@ -1,14 +1,11 @@
 import SwiftUI
 
-struct VoiceParticleTips: PreferenceKey {
-    static var defaultValue: [Int: Anchor<CGRect>] { [:] }
-
-    static func reduce(value: inout [Int: Anchor<CGRect>], nextValue: () -> [Int: Anchor<CGRect>]) {
-        value.merge(nextValue()) { _, latest in latest }
-    }
-}
-
 @MainActor final class VoiceParticleStream {
+    struct Tip {
+        let center: CGPoint
+        let growth: CGFloat
+    }
+
     struct Particle {
         let center: CGPoint
         let diameter: CGFloat
@@ -33,7 +30,7 @@ struct VoiceParticleTips: PreferenceKey {
         }
     }
 
-    func particles(at time: TimeInterval, tips: [CGPoint], target: CGPoint) -> [Particle] {
+    func particles(at time: TimeInterval, tips: [Tip], target: CGPoint) -> [Particle] {
         guard !tips.isEmpty, time >= start else { return [] }
         let latest = Int((time - start) / Self.interval)
         let earliest = max(0, latest - Int(Self.lifetime / Self.interval))
@@ -43,8 +40,8 @@ struct VoiceParticleTips: PreferenceKey {
             guard age >= 0, age < 1 else { return nil }
             // Each particle carries the level heard at its own emission time.
             let level = envelope.last { $0.time <= emitted }?.level ?? 0
-            let lane = index % tips.count
-            let tip = tips[lane]
+            let dot = tips[index % tips.count]
+            let tip = CGPoint(x: dot.center.x, y: dot.center.y - (4 + dot.growth * level) / 2)
             let endX = target.x + (tip.x - target.x) * 0.23
             let center = CGPoint(x: tip.x + (endX - tip.x) * age,
                                  y: tip.y + (target.y - tip.y) * age)
@@ -57,7 +54,7 @@ struct VoiceParticleTips: PreferenceKey {
 
 struct VoiceParticleCanvas: View {
     let stream: VoiceParticleStream
-    let tips: [CGPoint]
+    let tips: [VoiceParticleStream.Tip]
     let target: CGPoint
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var contrast

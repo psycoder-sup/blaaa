@@ -5,7 +5,7 @@ import XCTest
 final class VoiceParticlesTests: XCTestCase {
     @MainActor func testSignalIsBoundedAndContinuousThroughSilence() {
         let stream = VoiceParticleStream(level: 0, at: 0)
-        let tip = CGPoint(x: 40, y: 65)
+        let tip = VoiceParticleStream.Tip(center: CGPoint(x: 40, y: 67), growth: 12)
         let target = CGPoint(x: 42, y: 26)
 
         for tick in 1...600 {
@@ -13,14 +13,14 @@ final class VoiceParticlesTests: XCTestCase {
             XCTAssertTrue(particles.contains { $0.opacity >= 0.24 })
             XCTAssertLessThanOrEqual(particles.count, 15)
             XCTAssertTrue(particles.allSatisfy {
-                (tip.x...target.x).contains($0.center.x) && (target.y...tip.y).contains($0.center.y)
+                (tip.center.x...target.x).contains($0.center.x) && (target.y...65).contains($0.center.y)
             })
         }
     }
 
     @MainActor func testLoudPulseTravelsUpwardThroughQuietParticles() throws {
         let stream = VoiceParticleStream(level: 0, at: 0)
-        let tip = CGPoint(x: 40, y: 65)
+        let tip = VoiceParticleStream.Tip(center: CGPoint(x: 40, y: 67), growth: 12)
         let target = CGPoint(x: 42, y: 26)
         stream.record(level: 1, at: 2)
         stream.record(level: 0, at: 2.18)

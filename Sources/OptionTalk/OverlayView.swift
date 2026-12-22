@@ -69,22 +69,20 @@ struct OverlayView: View {
     }
 
     var body: some View {
-        panelContent.overlayPreferenceValue(VoiceParticleTips.self) { anchors in
+        panelContent.overlay {
             if model.recording, !reduceMotion, let signal, let layout = compactLayout,
                let target = layout.signalTarget {
-                GeometryReader { geometry in
-                    let tips = (2...4).compactMap { index in
-                        anchors[index].map {
-                            let rect = geometry[$0]
-                            return CGPoint(x: rect.midX, y: rect.minY)
-                        }
-                    }
-                    VoiceParticleCanvas(stream: signal, tips: tips,
-                                        target: CGPoint(x: target.x - layout.frame.minX,
-                                                        y: layout.frame.maxY - target.y))
+                let midX = layout.chip.midX - layout.frame.minX
+                let midY = layout.frame.maxY - layout.chip.midY
+                let tips = (2...4).map { index in
+                    VoiceParticleStream.Tip(center: CGPoint(x: midX + CGFloat(index - 3) * 8, y: midY),
+                                            growth: Self.recordingGrowth[index])
                 }
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+                VoiceParticleCanvas(stream: signal, tips: tips,
+                                    target: CGPoint(x: target.x - layout.frame.minX,
+                                                    y: layout.frame.maxY - target.y))
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
         }
         .task(id: fadeEnd) {
@@ -175,9 +173,6 @@ struct OverlayView: View {
                 let height = 4 + meterLevel * Self.recordingGrowth[index]
                 Capsule(style: .circular)
                     .frame(width: 4, height: height)
-                    .anchorPreference(key: VoiceParticleTips.self, value: .bounds) { anchor in
-                        model.recording && !reduceMotion && (2...4).contains(index) ? [index: anchor] : [:]
-                    }
                     .frame(width: 8, height: 19)
             }
         }

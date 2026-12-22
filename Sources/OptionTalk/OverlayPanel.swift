@@ -157,7 +157,12 @@ final class OverlayPanel: NSPanel {
         let reserved = isSettings ? nil : CompactPanelLayout(anchor: position, visible: visible, showsPreview: true)
         let maxWidth = reserved?.preview?.width ?? 0
         let previewChanged = !isSettings && model.showsLivePreview && preview.update(model.preview, maximumWidth: maxWidth)
-        let previewSize = model.showsLivePreview ? preview.size : nil
+        let previewSize: CGSize?
+        if case .processing = model.machine.phase {
+            previewSize = compactLayout?.preview?.size
+        } else {
+            previewSize = model.showsLivePreview ? preview.size : nil
+        }
         let compact = reserved.map { Layout(placement: $0, previewSize: previewSize, showsSignal: signal != nil) }
         let showsNotice = notice != nil
         let targetFrame = showsNotice ? position.frame(size: CGSize(width: 326, height: 54), in: visible, padding: 2) :
