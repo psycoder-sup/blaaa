@@ -71,16 +71,16 @@ struct OverlayView: View {
     var body: some View {
         panelContent.overlay {
             if model.recording, !reduceMotion, let signal, let layout = compactLayout,
-               let target = layout.signalTarget {
+               layout.signalTarget != nil {
                 let midX = layout.chip.midX - layout.frame.minX
                 let midY = layout.frame.maxY - layout.chip.midY
                 let tips = (2...4).map { index in
-                    VoiceParticleStream.Tip(center: CGPoint(x: midX + CGFloat(index - 3) * 8, y: midY),
+                    VoiceParticleStream.Tip(center: CGPoint(x: CGFloat(index - 3) * 8, y: 0),
                                             growth: Self.recordingGrowth[index])
                 }
-                VoiceParticleCanvas(stream: signal, tips: tips,
-                                    target: CGPoint(x: target.x - layout.frame.minX,
-                                                    y: layout.frame.maxY - target.y))
+                VoiceParticleCanvas(stream: signal, tips: tips, origin: CGPoint(x: midX, y: midY),
+                                    absorptions: fadeEnd == nil ? [] : layout.absorptions, scroll: preview.transcript.scroll,
+                                    previewBottom: layout.preview.map { layout.chip.midY - $0.minY - OverlayPreview.verticalPadding / 2 })
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
@@ -94,7 +94,7 @@ struct OverlayView: View {
     }
 
     private var fadeEnd: Date? {
-        guard model.showsLivePreview, !reduceMotion, let end = preview.transcript.fadeEnd,
+        guard model.showsLivePreview, !reduceMotion, let end = preview.transcript.presentationEnd,
               completedFade != end else { return nil }
         return end
     }
@@ -130,7 +130,7 @@ struct OverlayView: View {
 
     @ViewBuilder
     private var livePreview: some View {
-        let label = RollingPreviewLines(preview: preview, reduceMotion: reduceMotion, animatesInk: fadeEnd != nil)
+        let label = RollingPreviewLines(preview: preview, animatesInk: fadeEnd != nil)
             .frame(width: preview.size?.width, height: preview.size?.height)
         if reduceTransparency || contrast == .increased {
             label.background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 14))

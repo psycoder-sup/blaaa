@@ -10,8 +10,9 @@ final class OverlayPanel: NSPanel {
         let preview: CGRect?
         let frame: CGRect
         let signalTarget: CGPoint?
+        let absorptions: [VoiceParticleCanvas.Absorption]
 
-        init(placement: CompactPanelLayout, previewSize: CGSize?, showsSignal: Bool) {
+        init(placement: CompactPanelLayout, content transcript: OverlayPreview, previewSize: CGSize?, showsSignal: Bool) {
             let chip = placement.chip
             self.chip = chip
             let space = placement.preview
@@ -21,12 +22,32 @@ final class OverlayPanel: NSPanel {
                     return CGRect(x: chip.midX - width / 2, y: space.minY, width: width, height: size.height)
                 }
             }
-            signalTarget = showsSignal ? space.map { CGPoint(x: chip.midX, y: $0.minY + 10) } : nil
+            if showsSignal, let space {
+                let size = previewSize ?? transcript.firstLineSize
+                let left = chip.midX - size.width / 2
+                let top = space.minY + size.height
+                let point = transcript.insertionPoint
+                signalTarget = CGPoint(x: left + point.x, y: top - point.y)
+                let rowIndices = Dictionary(uniqueKeysWithValues: transcript.transcript.rows.enumerated().map { ($1.id, $0) })
+                absorptions = transcript.transcript.glyphs.compactMap { glyph in
+                    guard let index = rowIndices[glyph.row], glyph.bounds.upperBound > glyph.bounds.lowerBound else { return nil }
+                    let x = OverlayPreview.horizontalPadding / 2 + (glyph.bounds.lowerBound + glyph.bounds.upperBound) / 2
+                    return .init(point: CGPoint(x: left + x - chip.midX, y: chip.midY - top + transcript.baseline(for: index)),
+                                 start: glyph.start)
+                }
+            } else {
+                signalTarget = nil
+                absorptions = []
+            }
             let padding = CompactPanelLayout.effectPadding
-            let content = chip.union(preview ?? chip)
+            let content = chip.union(preview ?? chip).union(signalTarget.map { CGRect(origin: $0, size: .zero) } ?? chip)
             let top = max(content.maxY, signalTarget?.y ?? content.maxY)
             frame = CGRect(x: content.minX, y: content.minY, width: content.width, height: top - content.minY)
                 .insetBy(dx: -padding, dy: -padding)
+        }
+
+        func relativeToChip(_ point: CGPoint) -> CGPoint {
+            CGPoint(x: point.x - chip.midX, y: chip.midY - point.y)
         }
     }
 
@@ -156,14 +177,17 @@ final class OverlayPanel: NSPanel {
         }
         let reserved = isSettings ? nil : CompactPanelLayout(anchor: position, visible: visible, showsPreview: true)
         let maxWidth = reserved?.preview?.width ?? 0
-        let previewChanged = !isSettings && model.showsLivePreview && preview.update(model.preview, maximumWidth: maxWidth)
+        let previewChanged = !isSettings && model.recording && preview.update(model.preview, maximumWidth: maxWidth)
         let previewSize: CGSize?
         if case .processing = model.machine.phase {
             previewSize = compactLayout?.preview?.size
         } else {
             previewSize = model.showsLivePreview ? preview.size : nil
         }
-        let compact = reserved.map { Layout(placement: $0, previewSize: previewSize, showsSignal: signal != nil) }
+        let compact = reserved.map { Layout(placement: $0, content: preview, previewSize: previewSize, showsSignal: signal != nil) }
+        if let compact, let target = compact.signalTarget {
+            signal?.aim(at: compact.relativeToChip(target))
+        }
         let showsNotice = notice != nil
         let targetFrame = showsNotice ? position.frame(size: CGSize(width: 326, height: 54), in: visible, padding: 2) :
             compact?.frame ?? position.frame(size: Self.expandedSize, in: visible)

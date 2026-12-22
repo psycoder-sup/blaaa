@@ -1,8 +1,42 @@
-import CoreGraphics
+import AppKit
 @testable import OptionTalk
 import XCTest
 
 final class RollingPreviewTests: XCTestCase {
+    func testInsertionPointFollowsTheVisibleNativeLineThroughWrapAndScroll() throws {
+        var preview = OverlayPreview()
+        let font = NSFont.systemFont(ofSize: 14, weight: .medium)
+        let start = Date()
+        _ = preview.update("", maximumWidth: 336)
+        XCTAssertNil(preview.size)
+        XCTAssertEqual(preview.insertionPoint.x, 12)
+        let firstBaseline = preview.insertionPoint.y
+        let line = "AV fi 한글 👩🏽‍💻"
+        _ = preview.update(line, maximumWidth: 336)
+        let width = (line as NSString).size(withAttributes: [.font: font]).width
+        XCTAssertEqual(preview.insertionPoint.x, 12 + width, accuracy: 1)
+        XCTAssertEqual(preview.insertionPoint.y, firstBaseline, accuracy: 2)
+
+        let long = String(repeating: "가나다라마바사아자차카타파하", count: 8)
+        _ = preview.update(String(long.prefix(60)), maximumWidth: 336)
+        let rowsBefore = preview.transcript.rows
+        XCTAssertEqual(rowsBefore.count, 3)
+        var scrolled = ""
+        for count in 61...long.count {
+            scrolled = String(long.prefix(count))
+            _ = preview.update(scrolled, maximumWidth: 336)
+            if preview.transcript.rows.first?.id != rowsBefore[0].id { break }
+        }
+        let last = try XCTUnwrap(preview.transcript.rows.last)
+        XCTAssertEqual(preview.transcript.rows.first?.id, rowsBefore[1].id)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(preview.transcript.scroll).end, start)
+        XCTAssertTrue(scrolled.hasSuffix(last.text))
+        let lastWidth = (last.text as NSString).size(withAttributes: [.font: font]).width
+        XCTAssertEqual(preview.insertionPoint.x, 12 + lastWidth, accuracy: 1)
+        XCTAssertEqual(preview.insertionPoint.y, firstBaseline + 36, accuracy: 2)
+        XCTAssertFalse(preview.update(scrolled, maximumWidth: 336))
+    }
+
     func testPreviewStabilityUsesRepeatedSentencesAndAllowsCorrection() {
         var preview = RollingPreview()
         XCTAssertFalse(preview.update("먼저 확인합니다. 다음 문장", width: 312))

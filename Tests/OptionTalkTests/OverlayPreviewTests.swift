@@ -206,8 +206,10 @@ final class OverlayPreviewTests: XCTestCase {
             let top = panel.frame.maxY - chip.maxY
             var upper = 0.0
             var lower = 0.0
-            for x in Int((center - 14) * scale)..<Int((center + 14) * scale) {
-                for y in max(0, Int((top - 15) * scale))..<min(image.pixelsHigh, Int((top + 9) * scale)) {
+            let left = max(0, Int((center - 32) * scale))
+            let right = min(image.pixelsWide, Int((center + 32) * scale))
+            for x in left..<right {
+                for y in max(0, Int((top - 24) * scale))..<min(image.pixelsHigh, Int((top + 9) * scale)) {
                     guard let color = image.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
                           color.blueComponent > color.redComponent + 0.14,
                           color.greenComponent > color.redComponent + 0.08 else { continue }

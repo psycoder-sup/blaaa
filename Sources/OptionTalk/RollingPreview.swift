@@ -6,6 +6,23 @@ struct RollingPreview {
     struct Row: Identifiable, Equatable {
         let id: Int
         let text: String
+        let line: CTLine
+        let baseline: CGFloat
+        let trailingX: CGFloat
+
+        init(id: Int, text: String) {
+            self.id = id
+            self.text = text
+            let line = RollingPreview.line(text)
+            self.line = line
+            var ascent: CGFloat = 0
+            var descent: CGFloat = 0
+            CTLineGetTypographicBounds(line, &ascent, &descent, nil)
+            baseline = (OverlayPreview.lineHeight + ascent - descent) / 2
+            trailingX = CTLineGetOffsetForStringIndex(line, text.utf16.count, nil)
+        }
+
+        static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id && lhs.text == rhs.text }
     }
 
     struct Glyph: Equatable {
@@ -13,6 +30,19 @@ struct RollingPreview {
         let character: Character
         let bounds: Range<CGFloat>
         let start: Date
+    }
+
+    struct Scroll {
+        let outgoing: Row
+        let stable: Bool
+        let start: Date
+        let travel: CGFloat
+        var end: Date { start.addingTimeInterval(0.18) }
+
+        func offset(at date: Date) -> CGFloat {
+            let remaining = min(1, max(0, end.timeIntervalSince(date) / 0.18))
+            return travel * remaining * remaining * remaining
+        }
     }
 
     private struct SpokenCharacter {
@@ -26,18 +56,19 @@ struct RollingPreview {
     private(set) var rows: [Row] = []
     private(set) var stableRows: Set<Int> = []
     private(set) var glyphs: [Glyph] = []
+    private(set) var inkByRow: [Int: [Glyph]] = [:]
     private(set) var revision = 0
     private var fadeStarts: [Int: Date] = [:]
     private static let fadeDuration = 0.26
 
-    var fadeEnd: Date? { glyphs.map(\.start).max()?.addingTimeInterval(Self.fadeDuration) }
+    private(set) var presentationEnd: Date?
 
     static func ink(at date: Date, since start: Date) -> Double {
         let progress = min(1, max(0, date.timeIntervalSince(start) / fadeDuration))
         return 0.40 + 0.60 * progress * progress * (3 - 2 * progress)
     }
 
-    private(set) var scrolls = false
+    private(set) var scroll: Scroll?
     private var window = ""
     private var earlier = ""
     private var rowBase = 0
@@ -85,7 +116,7 @@ struct RollingPreview {
         var offset = 0
         var count = 0
         var nextBreak = breaks.startIndex
-        var visible: [(row: Row, start: Int, stable: Bool)] = []
+        var slices: [(id: Int, text: String, start: Int, stable: Bool)] = []
         while offset < text.length {
             while nextBreak < breaks.endIndex, breaks[nextBreak] <= offset { nextBreak += 1 }
             let nextSentence = nextBreak < breaks.endIndex ? breaks[nextBreak] : text.length
@@ -96,22 +127,31 @@ struct RollingPreview {
             let start = offset + slice.prefix(while: \.isWhitespace).utf16.count
             offset += length
             if !line.isEmpty {
-                let row = Row(id: rowBase + count, text: line)
-                visible.append((row, start, offset <= (breaks.last ?? 0)))
-                if visible.count > 3 { visible.removeFirst() }
+                slices.append((rowBase + count, line, start, offset <= (breaks.last ?? 0)))
+                if slices.count > 3 { slices.removeFirst() }
                 count += 1
             }
         }
 
         let advances = highWater > 0 && count > highWater
-        scrolls = rows.count == 3 && visible.count == 3 && visible.first?.row.id == rows[1].id
+        let visible = slices.map { slice in
+            let row = rows.first { $0.id == slice.id && $0.text == slice.text }
+                ?? Row(id: slice.id, text: slice.text)
+            return (row: row, start: slice.start, stable: slice.stable)
+        }
+        if rows.count == 3, visible.count == 3, visible.first?.row.id == rows[1].id {
+            scroll = Scroll(outgoing: rows[0], stable: stableRows.contains(rows[0].id), start: now,
+                            travel: OverlayPreview.lineHeight + (scroll?.offset(at: now) ?? 0))
+        } else if let active = scroll, now >= active.end || rows.map(\.id) != visible.map(\.row.id) {
+            scroll = nil
+        }
         rows = visible.map(\.row)
         stableRows = Set(visible.filter(\.stable).map(\.row.id))
         if transcript != previous { revision += 1 }
         let changes = GraphemeChanges(previous: previous, current: transcript, prefix: stableEnd)
         let candidates = visible.flatMap { entry in
             var offset = 0
-            let line = Self.line(entry.row.text)
+            let line = entry.row.line
             return entry.row.text.compactMap { character -> (Int, Int, Character, Range<CGFloat>, Date?)? in
                 let start = offset
                 offset += String(character).utf16.count
@@ -138,12 +178,19 @@ struct RollingPreview {
             fadeStarts[position] = start
             return Glyph(row: row, character: character, bounds: bounds, start: start)
         }
+        inkByRow = Dictionary(grouping: glyphs, by: \.row).mapValues {
+            $0.sorted { $0.bounds.lowerBound < $1.bounds.lowerBound }
+        }
+        presentationEnd = [glyphs.map(\.start).max()?.addingTimeInterval(Self.fadeDuration), scroll?.end]
+            .compactMap { $0 }.max()
         highWater = max(highWater, count)
         return advances
     }
 
     static func line(_ text: String) -> CTLine {
-        CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: font]))
+        CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [
+            .font: font, NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true
+        ]))
     }
 
     private struct GraphemeChanges {
@@ -271,6 +318,24 @@ struct OverlayPreview {
     private var input = ""
     private var maximumWidth: CGFloat = 0
 
+    var firstLineSize: CGSize {
+        CGSize(width: width, height: Self.lineHeight + Self.verticalPadding)
+    }
+
+    func baseline(for row: Int) -> CGFloat {
+        Self.verticalPadding / 2 + CGFloat(row) * Self.lineHeight + transcript.rows[row].baseline
+    }
+
+    var insertionPoint: CGPoint {
+        let padding = Self.horizontalPadding / 2
+        guard let row = transcript.rows.last else {
+            let font = RollingPreview.font
+            let baseline = (Self.lineHeight + font.ascender + font.descender) / 2
+            return CGPoint(x: padding, y: Self.verticalPadding / 2 + baseline)
+        }
+        return CGPoint(x: padding + row.trailingX, y: baseline(for: transcript.rows.count - 1))
+    }
+
     var size: CGSize? {
         guard width > 0, !transcript.rows.isEmpty else { return nil }
         return CGSize(width: width, height: CGFloat(transcript.rows.count) * Self.lineHeight + Self.verticalPadding)
@@ -296,72 +361,95 @@ struct OverlayPreview {
 
 struct RollingPreviewLines: View {
     let preview: OverlayPreview
-    let reduceMotion: Bool
     let animatesInk: Bool
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        let rows = preview.transcript.rows
-        let width = max(1, preview.width - OverlayPreview.horizontalPadding)
-        let lineHeight = OverlayPreview.lineHeight
-        ZStack(alignment: .topLeading) {
-            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                let stable = preview.transcript.stableRows.contains(row.id)
-                let label = Text(row.text)
-                    .font(Font(RollingPreview.font))
-                    .lineLimit(1)
-                    .foregroundStyle(tone(stable: stable))
-                    .contentTransition(.identity)
-                    .frame(width: width, height: lineHeight, alignment: .leading)
-                formed(label, row: row.id)
-                    .offset(y: CGFloat(index) * lineHeight)
-                    .transition(.asymmetric(
-                        insertion: .offset(y: lineHeight),
-                        removal: .offset(y: -lineHeight)
-                    ))
+        Group {
+            if animatesInk {
+                TimelineView(.animation(minimumInterval: 1.0 / 60)) { tick in
+                    lines(at: tick.date)
+                }
+            } else {
+                lines(at: nil)
             }
         }
-        .animation(reduceMotion || !preview.transcript.scrolls ? nil : .easeOut(duration: 0.18), value: rows.map(\.id))
-        .frame(width: width, height: CGFloat(rows.count) * lineHeight, alignment: .topLeading)
-        .clipped()
+        .padding(.horizontal, OverlayPreview.horizontalPadding / 2)
+        .padding(.vertical, OverlayPreview.verticalPadding / 2)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(rows.map(\.text).joined(separator: " "))
+        .accessibilityLabel(preview.transcript.rows.map(\.text).joined(separator: " "))
         .accessibilityIdentifier("OptionTalkLivePreview")
     }
 
-    @ViewBuilder
-    private func formed(_ label: some View, row: Int) -> some View {
-        let glyphs = preview.transcript.glyphs.filter { $0.row == row }.sorted { $0.bounds.lowerBound < $1.bounds.lowerBound }
-        if animatesInk, !glyphs.isEmpty {
-            TimelineView(.animation(minimumInterval: 1.0 / 60)) { tick in
-                label.mask {
-                    Canvas { context, size in
-                        var edge: CGFloat = 0
-                        for glyph in glyphs {
-                            let left = max(edge, min(size.width, glyph.bounds.lowerBound))
-                            let right = max(left, min(size.width, glyph.bounds.upperBound))
-                            let solid = CGRect(x: edge, y: 0, width: left - edge, height: size.height)
-                            let forming = CGRect(x: left, y: 0, width: right - left, height: size.height)
-                            context.fill(Path(solid), with: .color(.white))
-                            context.fill(Path(forming), with: .color(.white.opacity(RollingPreview.ink(at: tick.date, since: glyph.start))))
-                            edge = right
-                        }
-                        let tail = CGRect(x: edge, y: 0, width: size.width - edge, height: size.height)
-                        context.fill(Path(tail), with: .color(.white))
-                    }
+    private func lines(at date: Date?) -> some View {
+        let transcript = preview.transcript
+        let height = OverlayPreview.lineHeight
+        let width = max(1, preview.width - OverlayPreview.horizontalPadding)
+        let shift = date.flatMap { transcript.scroll?.offset(at: $0) } ?? 0
+        let stable = tone(stable: true)
+        let partial = tone(stable: false)
+        let ink = Canvas { context, _ in
+            context.withCGContext { cg in
+                func draw(_ row: RollingPreview.Row, top: CGFloat, color: CGColor) {
+                    cg.saveGState()
+                    cg.translateBy(x: 0, y: top + row.baseline)
+                    cg.scaleBy(x: 1, y: -1)
+                    cg.textMatrix = .identity
+                    cg.textPosition = .zero
+                    cg.setFillColor(color)
+                    CTLineDraw(row.line, cg)
+                    cg.restoreGState()
+                }
+                if shift > 0, let scroll = transcript.scroll {
+                    draw(scroll.outgoing, top: shift - height, color: scroll.stable ? stable : partial)
+                }
+                for (index, row) in transcript.rows.enumerated() {
+                    draw(row, top: CGFloat(index) * height + shift,
+                         color: transcript.stableRows.contains(row.id) ? stable : partial)
                 }
             }
-        } else {
-            label
         }
+        return Group {
+            if let date, !transcript.glyphs.isEmpty {
+                ink.mask {
+                    Canvas { context, size in
+                        if shift > 0 {
+                            context.fill(Path(CGRect(x: 0, y: 0, width: size.width, height: shift)), with: .color(.white))
+                        }
+                        for (index, row) in transcript.rows.enumerated() {
+                            let top = CGFloat(index) * height + shift
+                            var edge: CGFloat = 0
+                            for glyph in transcript.inkByRow[row.id] ?? [] {
+                                let left = max(edge, min(size.width, glyph.bounds.lowerBound))
+                                let right = max(left, min(size.width, glyph.bounds.upperBound))
+                                let solid = CGRect(x: edge, y: top, width: left - edge, height: height)
+                                let forming = CGRect(x: left, y: top, width: right - left, height: height)
+                                context.fill(Path(solid), with: .color(.white))
+                                context.fill(Path(forming), with: .color(.white.opacity(RollingPreview.ink(at: date, since: glyph.start))))
+                                edge = right
+                            }
+                            let tail = CGRect(x: edge, y: top, width: size.width - edge, height: height)
+                            context.fill(Path(tail), with: .color(.white))
+                        }
+                    }
+                }
+            } else {
+                ink
+            }
+        }
+        .frame(width: width, height: CGFloat(transcript.rows.count) * height)
+        .clipped()
     }
 
-    private func tone(stable: Bool) -> Color {
+    private func tone(stable: Bool) -> CGColor {
         let increased = contrast == .increased
+        let white: CGFloat
         if colorScheme == .dark {
-            return Color(white: stable ? 1 : increased ? 0.91 : 0.81)
+            white = stable ? 1 : increased ? 0.91 : 0.81
+        } else {
+            white = stable ? 0.06 : increased ? 0.16 : 0.27
         }
-        return Color(white: stable ? 0.06 : increased ? 0.16 : 0.27)
+        return CGColor(gray: white, alpha: 1)
     }
 }
