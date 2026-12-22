@@ -318,22 +318,13 @@ struct OverlayPreview {
     private var input = ""
     private var maximumWidth: CGFloat = 0
 
-    var firstLineSize: CGSize {
-        CGSize(width: width, height: Self.lineHeight + Self.verticalPadding)
-    }
-
     func baseline(for row: Int) -> CGFloat {
         Self.verticalPadding / 2 + CGFloat(row) * Self.lineHeight + transcript.rows[row].baseline
     }
 
-    var insertionPoint: CGPoint {
-        let padding = Self.horizontalPadding / 2
-        guard let row = transcript.rows.last else {
-            let font = RollingPreview.font
-            let baseline = (Self.lineHeight + font.ascender + font.descender) / 2
-            return CGPoint(x: padding, y: Self.verticalPadding / 2 + baseline)
-        }
-        return CGPoint(x: padding + row.trailingX, y: baseline(for: transcript.rows.count - 1))
+    var insertionPoint: CGPoint? {
+        guard let row = transcript.rows.last else { return nil }
+        return CGPoint(x: Self.horizontalPadding / 2 + row.trailingX, y: baseline(for: transcript.rows.count - 1))
     }
 
     var size: CGSize? {

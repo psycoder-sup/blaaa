@@ -10,7 +10,7 @@ final class OverlayPanel: NSPanel {
         let preview: CGRect?
         let frame: CGRect
         let signalTarget: CGPoint?
-        let absorptions: [VoiceParticleCanvas.Absorption]
+        let absorptions: [VoiceMeterCanvas.Absorption]
 
         init(placement: CompactPanelLayout, content transcript: OverlayPreview, previewSize: CGSize?, showsSignal: Bool) {
             let chip = placement.chip
@@ -22,17 +22,14 @@ final class OverlayPanel: NSPanel {
                     return CGRect(x: chip.midX - width / 2, y: space.minY, width: width, height: size.height)
                 }
             }
-            if showsSignal, let space {
-                let size = previewSize ?? transcript.firstLineSize
-                let left = chip.midX - size.width / 2
-                let top = space.minY + size.height
-                let point = transcript.insertionPoint
-                signalTarget = CGPoint(x: left + point.x, y: top - point.y)
+            if showsSignal, let preview, let point = transcript.insertionPoint {
+                signalTarget = CGPoint(x: preview.minX + point.x, y: preview.maxY - point.y)
                 let rowIndices = Dictionary(uniqueKeysWithValues: transcript.transcript.rows.enumerated().map { ($1.id, $0) })
                 absorptions = transcript.transcript.glyphs.compactMap { glyph in
                     guard let index = rowIndices[glyph.row], glyph.bounds.upperBound > glyph.bounds.lowerBound else { return nil }
                     let x = OverlayPreview.horizontalPadding / 2 + (glyph.bounds.lowerBound + glyph.bounds.upperBound) / 2
-                    return .init(point: CGPoint(x: left + x - chip.midX, y: chip.midY - top + transcript.baseline(for: index)),
+                    return .init(point: CGPoint(x: preview.minX + x - chip.midX,
+                                                y: chip.midY - preview.maxY + transcript.baseline(for: index)),
                                  start: glyph.start)
                 }
             } else {
@@ -40,10 +37,7 @@ final class OverlayPanel: NSPanel {
                 absorptions = []
             }
             let padding = CompactPanelLayout.effectPadding
-            let content = chip.union(preview ?? chip).union(signalTarget.map { CGRect(origin: $0, size: .zero) } ?? chip)
-            let top = max(content.maxY, signalTarget?.y ?? content.maxY)
-            frame = CGRect(x: content.minX, y: content.minY, width: content.width, height: top - content.minY)
-                .insetBy(dx: -padding, dy: -padding)
+            frame = chip.union(preview ?? chip).insetBy(dx: -padding, dy: -padding)
         }
 
         func relativeToChip(_ point: CGPoint) -> CGPoint {
@@ -62,6 +56,7 @@ final class OverlayPanel: NSPanel {
     private let host: NSHostingView<OverlayView>
     private let chip = PanelDragRegion.Surface()
     private var subscriptions: Set<AnyCancellable> = []
+    private var voiceMeter: VoiceMeter?
     private var signal: VoiceParticleStream?
     private var appliedReduceMotion = false
     private var displayedNotice = false
@@ -127,7 +122,7 @@ final class OverlayPanel: NSPanel {
             }.store(in: &subscriptions)
             model.clipboardRecovered.sink { [weak self] in self?.showClipboardNotice() }.store(in: &subscriptions)
             model.$inputLevel.removeDuplicates().sink { [weak self] level in
-                self?.signal?.record(level: AudioMeter.displayLevel(level))
+                self?.voiceMeter?.record(level: AudioMeter.displayLevel(level))
             }.store(in: &subscriptions)
         }
         model.$expanded.removeDuplicates()
@@ -167,13 +162,16 @@ final class OverlayPanel: NSPanel {
         if previewSession != model.machine.id {
             previewSession = model.machine.id
             preview = OverlayPreview()
+            voiceMeter = nil
             signal = nil
         }
+        let hadMeter = voiceMeter != nil
         let hadSignal = signal != nil
-        if !isSettings && model.recording && !reduceMotion {
-            if signal == nil { signal = VoiceParticleStream(level: AudioMeter.displayLevel(model.inputLevel)) }
+        let animatesListening = !isSettings && model.recording && !reduceMotion && notice == nil
+        if animatesListening {
+            if voiceMeter == nil { voiceMeter = VoiceMeter(level: AudioMeter.displayLevel(model.inputLevel)) }
         } else {
-            signal = nil
+            voiceMeter = nil
         }
         let reserved = isSettings ? nil : CompactPanelLayout(anchor: position, visible: visible, showsPreview: true)
         let maxWidth = reserved?.preview?.width ?? 0
@@ -184,9 +182,13 @@ final class OverlayPanel: NSPanel {
         } else {
             previewSize = model.showsLivePreview ? preview.size : nil
         }
-        let compact = reserved.map { Layout(placement: $0, content: preview, previewSize: previewSize, showsSignal: signal != nil) }
+        let compact = reserved.map { Layout(placement: $0, content: preview, previewSize: previewSize,
+                                             showsSignal: animatesListening && model.showsLivePreview) }
         if let compact, let target = compact.signalTarget {
+            if signal == nil { signal = VoiceParticleStream() }
             signal?.aim(at: compact.relativeToChip(target))
+        } else {
+            signal = nil
         }
         let showsNotice = notice != nil
         let targetFrame = showsNotice ? position.frame(size: CGSize(width: 326, height: 54), in: visible, padding: 2) :
@@ -194,13 +196,13 @@ final class OverlayPanel: NSPanel {
         let anchoredRect = compact?.chip ?? targetFrame
         anchorOffset = CGPoint(x: anchoredRect.midX - targetFrame.minX, y: anchoredRect.minY - targetFrame.minY)
         if layoutSize != targetFrame.size || compactLayout != compact || previewChanged || previousSession != previewSession ||
-            hadSignal != (signal != nil) || appliedReduceMotion != reduceMotion || displayedNotice != showsNotice {
+            hadMeter != (voiceMeter != nil) || hadSignal != (signal != nil) || appliedReduceMotion != reduceMotion || displayedNotice != showsNotice {
             layoutSize = targetFrame.size
             compactLayout = compact
             appliedReduceMotion = reduceMotion
             displayedNotice = showsNotice
             host.rootView = OverlayView(model: model, companionControls: companionControls, size: layoutSize,
-                                        compactLayout: compact, preview: preview, signal: signal,
+                                        compactLayout: compact, preview: preview, voiceMeter: voiceMeter, signal: signal,
                                         showsClipboardNotice: showsNotice,
                                         resetPosition: { [weak self] in self?.resetPosition() },
                                         updateChipState: { [weak chip] in chip?.stateLabel = $0 },

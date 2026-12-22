@@ -9,6 +9,7 @@ struct OverlayView: View {
     let size: CGSize
     let compactLayout: OverlayPanel.Layout?
     let preview: OverlayPreview
+    let voiceMeter: VoiceMeter?
     let signal: VoiceParticleStream?
     let showsClipboardNotice: Bool
     let resetPosition: () -> Void
@@ -21,12 +22,10 @@ struct OverlayView: View {
     private var reduceMotion: Bool { systemReduceMotion || forceReduceMotion }
     @State private var showPermissionDiagnostic = false
     @State private var rawTranscriptID: UUID?
-    @State private var meterLevel: CGFloat = 0
     @State private var completedFade: Date?
-    private static let recordingGrowth: [CGFloat] = [3, 7, 11, 15, 11, 7, 3]
 
     init(model: AppModel, companionControls: CompanionControls, size: CGSize, compactLayout: OverlayPanel.Layout? = nil,
-         preview: OverlayPreview = OverlayPreview(), signal: VoiceParticleStream? = nil,
+         preview: OverlayPreview = OverlayPreview(), voiceMeter: VoiceMeter? = nil, signal: VoiceParticleStream? = nil,
          showsClipboardNotice: Bool = false, resetPosition: @escaping () -> Void, updateChipState: @escaping (String) -> Void = { _ in },
          forceReduceMotion: Bool = false) {
         self.model = model
@@ -35,6 +34,7 @@ struct OverlayView: View {
         self.size = size
         self.compactLayout = compactLayout
         self.preview = preview
+        self.voiceMeter = voiceMeter
         self.signal = signal
         self.showsClipboardNotice = showsClipboardNotice
         self.resetPosition = resetPosition
@@ -70,17 +70,15 @@ struct OverlayView: View {
 
     var body: some View {
         panelContent.overlay {
-            if model.recording, !reduceMotion, let signal, let layout = compactLayout,
-               layout.signalTarget != nil {
-                let midX = layout.chip.midX - layout.frame.minX
-                let midY = layout.frame.maxY - layout.chip.midY
-                let tips = (2...4).map { index in
-                    VoiceParticleStream.Tip(center: CGPoint(x: CGFloat(index - 3) * 8, y: 0),
-                                            growth: Self.recordingGrowth[index])
-                }
-                VoiceParticleCanvas(stream: signal, tips: tips, origin: CGPoint(x: midX, y: midY),
-                                    absorptions: fadeEnd == nil ? [] : layout.absorptions, scroll: preview.transcript.scroll,
-                                    previewBottom: layout.preview.map { layout.chip.midY - $0.minY - OverlayPreview.verticalPadding / 2 })
+            if !showsClipboardNotice, let layout = compactLayout {
+                let activeMeter = model.recording && !reduceMotion ? voiceMeter : nil
+                let activeSignal = model.showsLivePreview && layout.signalTarget != nil ? signal : nil
+                VoiceMeterCanvas(meter: activeMeter, stream: activeSignal,
+                                 barColor: model.recording ? recordingColors.dots : .primary,
+                                 origin: CGPoint(x: layout.chip.midX - layout.frame.minX,
+                                                 y: layout.frame.maxY - layout.chip.midY),
+                                 absorptions: fadeEnd == nil ? [] : layout.absorptions, scroll: preview.transcript.scroll,
+                                 previewBottom: layout.preview.map { layout.chip.midY - $0.minY - OverlayPreview.verticalPadding / 2 })
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
@@ -167,25 +165,9 @@ struct OverlayView: View {
     }
 
     private var chipContent: some View {
-        let level = model.recording && !reduceMotion ? AudioMeter.displayLevel(model.inputLevel) : 0
-        let dots = HStack(spacing: 0) {
-            ForEach(Self.recordingGrowth.indices, id: \.self) { index in
-                let height = 4 + meterLevel * Self.recordingGrowth[index]
-                Capsule(style: .circular)
-                    .frame(width: 4, height: height)
-                    .frame(width: 8, height: 19)
-            }
-        }
-        return dots
-        .foregroundStyle(model.recording ? recordingColors.dots : Color.primary)
-        .frame(width: compactLayout?.chip.width ?? min(size.width, CompactPanelLayout.chipSize.width),
-               height: compactLayout?.chip.height ?? CompactPanelLayout.chipSize.height)
-        .onChange(of: level, initial: true) { previous, current in
-            let animation: Animation? = reduceMotion || !model.recording ? nil :
-                .easeOut(duration: current > previous ? 0.045 : 0.18)
-            withAnimation(animation) { meterLevel = current }
-        }
-        .accessibilityHidden(true)
+        Color.clear
+            .frame(width: compactLayout?.chip.width, height: compactLayout?.chip.height)
+            .accessibilityHidden(true)
     }
 
     private var expandedPanel: some View {

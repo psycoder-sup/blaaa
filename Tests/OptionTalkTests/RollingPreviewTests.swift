@@ -9,13 +9,12 @@ final class RollingPreviewTests: XCTestCase {
         let start = Date()
         _ = preview.update("", maximumWidth: 336)
         XCTAssertNil(preview.size)
-        XCTAssertEqual(preview.insertionPoint.x, 12)
-        let firstBaseline = preview.insertionPoint.y
+        XCTAssertNil(preview.insertionPoint)
         let line = "AV fi 한글 👩🏽‍💻"
         _ = preview.update(line, maximumWidth: 336)
         let width = (line as NSString).size(withAttributes: [.font: font]).width
-        XCTAssertEqual(preview.insertionPoint.x, 12 + width, accuracy: 1)
-        XCTAssertEqual(preview.insertionPoint.y, firstBaseline, accuracy: 2)
+        let first = try XCTUnwrap(preview.insertionPoint)
+        XCTAssertEqual(first.x, 12 + width, accuracy: 1)
 
         let long = String(repeating: "가나다라마바사아자차카타파하", count: 8)
         _ = preview.update(String(long.prefix(60)), maximumWidth: 336)
@@ -32,8 +31,9 @@ final class RollingPreviewTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(try XCTUnwrap(preview.transcript.scroll).end, start)
         XCTAssertTrue(scrolled.hasSuffix(last.text))
         let lastWidth = (last.text as NSString).size(withAttributes: [.font: font]).width
-        XCTAssertEqual(preview.insertionPoint.x, 12 + lastWidth, accuracy: 1)
-        XCTAssertEqual(preview.insertionPoint.y, firstBaseline + 36, accuracy: 2)
+        let scrolledPoint = try XCTUnwrap(preview.insertionPoint)
+        XCTAssertEqual(scrolledPoint.x, 12 + lastWidth, accuracy: 1)
+        XCTAssertEqual(scrolledPoint.y, first.y + 36, accuracy: 2)
         XCTAssertFalse(preview.update(scrolled, maximumWidth: 336))
     }
 

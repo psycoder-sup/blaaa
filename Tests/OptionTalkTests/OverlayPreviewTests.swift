@@ -269,17 +269,13 @@ final class OverlayPreviewTests: XCTestCase {
         if let directory {
             try evidence.joined(separator: "\n").write(to: directory.appendingPathComponent("signal-frames.txt"), atomically: true, encoding: .utf8)
         }
-        XCTAssertTrue(energy.filter { (0.35..<4.10).contains($0.time) }.allSatisfy { $0.upper + $0.lower > 1 },
-                      "The signal should appear before text and span every unchanged-text frame")
+        XCTAssertTrue(energy.filter { $0.time < 0.70 }.allSatisfy { $0.upper + $0.lower == 0 },
+                      "The listening chip alone draws no particles")
+        XCTAssertTrue(energy.filter { (1.0..<4.10).contains($0.time) }.allSatisfy { $0.upper + $0.lower > 1 },
+                      "The visible preview keeps receiving particles while its text holds")
         let quiet = energy.filter { (2.95..<3.85).contains($0.time) }
         XCTAssertGreaterThan(Set(quiet.map { Int(($0.upper + $0.lower) * 10) }).count, 4,
                              "The native panel must keep drawing different positions at a constant level")
-        let pulse = energy.filter { (1.85..<2.80).contains($0.time) }
-        let strongestLow = try XCTUnwrap(pulse.max { $0.lower < $1.lower })
-        let strongestHigh = try XCTUnwrap(pulse.max { $0.upper < $1.upper })
-        XCTAssertGreaterThan(strongestHigh.time - strongestLow.time, 0.07, "The brighter packet should crest higher later")
-        print("Native quiet-loud-quiet peaks: lower=\(strongestLow), upper=\(strongestHigh)")
-
         key(false)
         XCTAssertFalse(model.recording)
         panel.fitOnScreen()
