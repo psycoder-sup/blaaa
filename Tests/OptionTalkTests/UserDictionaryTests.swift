@@ -210,7 +210,7 @@ final class DictionaryExperienceTests: XCTestCase {
     func validate(text: String) -> Bool { true }
     func stopObserving() {}
     func insert(_ text: String, allowPaste: Bool, recovery: ClipboardPaste.Recovery?,
-                forceSelectedTextForFixture: Bool) async throws -> DictationDelivery {
+                forceSelectedTextForFixture: Bool) async -> DictationDelivery {
         XCTAssertFalse(allowPaste)
         insertions.append(text)
         return .inserted("inserted")

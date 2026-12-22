@@ -54,7 +54,7 @@ import XCTest
         let posted = try await ClipboardPaste.run("dictated", on: board, fallback: fallback, canPost: {
             board.string(forType: .string) == "original"
         }, post: { XCTFail("Paste posted after the last guard refused") })
-        XCTAssertEqual(posted, .copied)
+        XCTAssertEqual(posted, .copiedWithoutPosting)
         XCTAssertEqual(board.string(forType: .string), "dictated")
     }
 }

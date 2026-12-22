@@ -90,8 +90,10 @@ import OptionTalkCore
 
 enum DictationDelivery {
     case inserted(String)
-    case copied
-    case failed(String)
+    case fallbackCopied
+    case notDelivered(String)
+    case unconfirmed(String)
+    case protected
 }
 
 struct ProtectedInsertion: LocalizedError {
@@ -103,7 +105,7 @@ struct ProtectedInsertion: LocalizedError {
     func validate(text: String) -> Bool
     func stopObserving()
     func insert(_ text: String, allowPaste: Bool, recovery: ClipboardPaste.Recovery?,
-                forceSelectedTextForFixture: Bool) async throws -> DictationDelivery
+                forceSelectedTextForFixture: Bool) async -> DictationDelivery
 }
 
 @MainActor final class InsertionTarget: DictationInsertionTarget {
@@ -190,8 +192,11 @@ struct ProtectedInsertion: LocalizedError {
         observer = nil; watched = []
     }
     func insert(_ text: String, allowPaste: Bool, recovery: ClipboardPaste.Recovery? = nil,
-                forceSelectedTextForFixture: Bool = false) async throws -> DictationDelivery {
-        guard !Task.isCancelled, validate(text: text) else { throw TalkError("입력 대상이나 커서가 바뀌었습니다.") }
+                forceSelectedTextForFixture: Bool = false) async -> DictationDelivery {
+        guard !Task.isCancelled, validate(text: text) else {
+            if !Task.isCancelled, AX.isSecure(element) { return .protected }
+            return .notDelivered("입력 대상이나 커서가 바뀌었습니다.")
+        }
         let updatedValue = NSMutableString(string: initial.value)
         updatedValue.replaceCharacters(in: NSRange(location: initial.location, length: initial.length), with: text)
         let expected = updatedValue as String
@@ -202,27 +207,34 @@ struct ProtectedInsertion: LocalizedError {
         // Choose a route before writing. Some web editors acknowledge AXSelectedText without applying it.
         let pasteFirst = allowPaste && web && !forceSelectedTextForFixture
         if selectedTextWritable && !pasteFirst {
-            guard validate(text: text), !Task.isCancelled else { throw TalkError("입력 대상이 바뀌어 중단했습니다.") }
+            guard !Task.isCancelled, validate(text: text) else {
+                if !Task.isCancelled, AX.isSecure(element) { return .protected }
+                return .notDelivered("입력 대상이 바뀌어 중단했습니다.")
+            }
             let result = AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFString)
             PipelineDiagnostics.shared.record("AX_INSERT_RESPONSE", fields: ["pid": String(pid), "code": String(result.rawValue), "web": String(web)])
             // Any issued write can be asynchronous. Read it back, but never send a second write.
             if (AX.get(element, kAXValueAttribute) as? String)?.utf16.elementsEqual(expected.utf16) != true {
-                try await Task.sleep(nanoseconds: 180_000_000)
+                try? await Task.sleep(nanoseconds: 180_000_000)
             }
-            if verifyValue(expected, route: "ax", textLength: text.count) {
+            if !Task.isCancelled, verifyValue(expected, route: "ax", textLength: text.count) {
                 return .inserted("대상 필드에 입력된 것을 확인했습니다.")
             }
-            let hint = web && !allowPaste ? " 다음 받아쓰기부터 설정의 웹 입력 호환을 켤 수 있습니다." : ""
-            throw TalkError("직접 입력 후 대상 필드 반영을 확인하지 못했습니다." + hint)
+            return .unconfirmed("직접 입력 후 대상 필드 반영을 확인하지 못했습니다.")
         }
         guard allowPaste, !forceSelectedTextForFixture else {
-            throw TalkError("이 필드는 직접 입력을 지원하지 않습니다.")
+            return .notDelivered("이 필드는 직접 입력을 지원하지 않습니다.")
         }
-        switch try await paste(text, expected: expected, forCompanion: false, recovery: recovery) {
-        case .inserted: return .inserted("대상 필드에 붙여넣은 것을 확인했습니다.")
-        case .copiedToMacClipboard: return .copied
-        case .unconfirmed, .unsafe:
-            throw TalkError("붙여넣기 후 대상 필드 반영을 확인하지 못했습니다.")
+        do {
+            switch try await paste(text, expected: expected, forCompanion: false, recovery: recovery) {
+            case .inserted: return .inserted("대상 필드에 붙여넣은 것을 확인했습니다.")
+            case .copiedToMacClipboard: return .fallbackCopied
+            case .unconfirmed, .unsafe:
+                return .unconfirmed("붙여넣기 후 대상 필드 반영을 확인하지 못했습니다.")
+            }
+        } catch {
+            // The paste transport only throws before posting Command–V.
+            return .notDelivered(error.localizedDescription)
         }
     }
 
@@ -252,7 +264,9 @@ struct ProtectedInsertion: LocalizedError {
             event.setIntegerValueField(.eventSourceUserData, value: 0x4F50544B)
         }
         let result = try await ClipboardPaste.run(text, on: recovery?.board ?? NSPasteboard.general,
-                                                  fallback: recovery?.fallback ?? fallback, verifyPaste: forCompanion ? nil : {
+                                                  fallback: recovery?.fallback ?? fallback,
+                                                  expectedClipboardChange: recovery?.fallback.changeAtRelease,
+                                                  verifyPaste: forCompanion ? nil : {
             self.verifyValue(expected, route: "paste", textLength: text.count)
         }, canPost: {
             self.validate(text: text) &&
@@ -265,7 +279,7 @@ struct ProtectedInsertion: LocalizedError {
             up.postToPid(self.pid)
         })
         switch result {
-        case .copied: return .copiedToMacClipboard
+        case .copiedWithoutPosting: return .copiedToMacClipboard
         case .unconfirmed: return .unconfirmed
         case .posted: break
         }
@@ -316,7 +330,7 @@ extension NSPasteboard: InsertionPasteboard {}
         func copy(_ text: String) -> Bool { ClipboardPaste.copy(text, on: board, fallback: fallback) }
     }
 
-    enum Outcome { case posted, copied, unconfirmed }
+    enum Outcome { case posted, copiedWithoutPosting, unconfirmed }
 
     static func copy(_ text: String, on clipboard: any InsertionPasteboard = NSPasteboard.general, fallback: Fallback) -> Bool {
         guard !busy, !Task.isCancelled, clipboard.changeCount == fallback.changeAtRelease,
@@ -329,7 +343,7 @@ extension NSPasteboard: InsertionPasteboard {}
     }
 
     static func run(_ text: String, on clipboard: any InsertionPasteboard = NSPasteboard.general,
-                    fallback: Fallback? = nil, verifyPaste: (() -> Bool)? = nil,
+                    fallback: Fallback? = nil, expectedClipboardChange: Int? = nil, verifyPaste: (() -> Bool)? = nil,
                     canPost: () -> Bool, post: () -> Void) async throws -> Outcome {
         guard !busy, !Task.isCancelled, canPost() else {
             throw TalkError("커서나 붙여넣기 상태가 바뀌어 중단했습니다.")
@@ -338,6 +352,9 @@ extension NSPasteboard: InsertionPasteboard {}
         defer { busy = false }
 
         let originalChange = clipboard.changeCount
+        if let expectedClipboardChange, originalChange != expectedClipboardChange {
+            throw TalkError("클립보드가 바뀌어 붙여넣기를 중단했습니다.")
+        }
         let saved = try (clipboard.pasteboardItems ?? []).map { item in
             let copy = NSPasteboardItem()
             for type in item.types {
@@ -354,11 +371,6 @@ extension NSPasteboard: InsertionPasteboard {}
         }
         let ownedChange = clipboard.prepareForNewContents(with: .currentHostOnly)
         var keepFallback = false
-        func canKeepFallback() -> Bool {
-            guard let fallback, originalChange == fallback.changeAtRelease, !Task.isCancelled,
-                  fallback.allowsCopy() else { return false }
-            return clipboard.changeCount == ownedChange
-        }
         defer {
             if !keepFallback && InsertionPolicy.shouldRestoreClipboard(ownedChange: ownedChange, currentChange: clipboard.changeCount) {
                 let restoredChange = clipboard.prepareForNewContents(with: .currentHostOnly)
@@ -369,9 +381,10 @@ extension NSPasteboard: InsertionPasteboard {}
             throw TalkError("클립보드 쓰기에 실패했습니다.")
         }
         guard canPost(), !Task.isCancelled, clipboard.changeCount == ownedChange else {
-            if canKeepFallback() {
+            if let fallback, originalChange == fallback.changeAtRelease, !Task.isCancelled,
+               fallback.allowsCopy(), clipboard.changeCount == ownedChange {
                 keepFallback = true
-                return .copied
+                return .copiedWithoutPosting
             }
             throw TalkError("대상 또는 클립보드 변경으로 붙여넣기를 취소했습니다.")
         }
@@ -381,8 +394,7 @@ extension NSPasteboard: InsertionPasteboard {}
             try? await Task.sleep(for: .milliseconds(400))
         }.value
         if let verifyPaste, Task.isCancelled || !verifyPaste() {
-            keepFallback = canKeepFallback()
-            return keepFallback ? .copied : .unconfirmed
+            return .unconfirmed
         }
         return .posted
     }

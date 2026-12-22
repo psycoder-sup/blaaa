@@ -264,8 +264,10 @@ import BlaaaCompanionLink
                     let details = AX.describe(target.element)
                     target.stopObserving()
                     let marker = " [Blaaa AX 경로 확인]"
-                    _ = try await target.insert(marker, allowPaste: false)
-                    guard field.string.hasSuffix(marker) else { throw TalkError("AX 삽입 후 전용 필드 읽기 검증에 실패했습니다.") }
+                    guard case .inserted = await target.insert(marker, allowPaste: false),
+                          field.string.hasSuffix(marker) else {
+                        throw TalkError("AX 삽입 후 전용 필드 읽기 검증에 실패했습니다.")
+                    }
                     model.reportDedicatedCheck("실제 AX 캡처·삽입·읽기 검사 통과 · \(details)", passed: true)
                 } catch { model.reportDedicatedCheck("전용 AX 검사 실패: \(error.localizedDescription)", passed: false) }
             }

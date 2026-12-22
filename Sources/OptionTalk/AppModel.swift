@@ -423,36 +423,43 @@ import OptionTalkCore
                 }
                 let transcript = publishFinalTranscript(final)
                 guard isCurrent() else { return }
-                let result: DictationDelivery
-                do {
-                    guard let target else { throw captureFailure ?? TalkError("입력 대상을 확인하지 못했습니다.") }
+                guard !transcript.corrected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    fail("인식된 음성이 없습니다.", id: id)
+                    return
+                }
+                var result: DictationDelivery
+                if let target {
                     self.target = nil
                     defer { target.stopObserving() }
                     timeout?.cancel()
-                    result = try await target.insert(transcript.corrected, allowPaste: sessionFixture?.allowPaste ?? allowPaste,
-                                                     recovery: recovery, forceSelectedTextForFixture: false)
+                    result = await target.insert(transcript.corrected, allowPaste: sessionFixture?.allowPaste ?? allowPaste,
+                                                 recovery: recovery, forceSelectedTextForFixture: false)
                     PipelineDiagnostics.shared.record("INSERT_REQUEST_COMPLETED")
-                } catch {
-                    guard isCurrent() else { return }
-                    if !(error is ProtectedInsertion), !transcript.corrected.isEmpty, recovery?.copy(transcript.corrected) == true {
-                        result = .copied
-                    } else {
-                        result = .failed(error.localizedDescription + " 패널에서 텍스트를 복사해 주세요.")
-                    }
+                } else if captureFailure is ProtectedInsertion {
+                    result = .protected
+                } else {
+                    result = .notDelivered(captureFailure?.localizedDescription ?? "입력 대상을 확인하지 못했습니다.")
                 }
                 guard isCurrent() else { return }
+                if case .notDelivered = result, recovery?.copy(transcript.corrected) == true {
+                    result = .fallbackCopied
+                }
                 let message: String
                 switch result {
-                case .inserted(let inserted): message = inserted
-                case .copied:
+                case .inserted(let details), .unconfirmed(let details):
+                    message = details
+                case .fallbackCopied:
                     PipelineDiagnostics.shared.record("FINAL_COPIED_TO_CLIPBOARD")
                     message = Self.clipboardRecoveryStatus
-                case .failed(let failure):
-                    fail(failure, id: id)
+                case .notDelivered(let failure):
+                    fail(failure + " 패널에서 텍스트를 복사해 주세요.", id: id)
+                    return
+                case .protected:
+                    fail(ProtectedInsertion().localizedDescription, id: id)
                     return
                 }
                 _ = machine.finish(id); cancelResources(); status = message; error = false
-                if case .copied = result { clipboardRecovered.send() }
+                if case .fallbackCopied = result { clipboardRecovered.send() }
             } catch { if machine.id == id { fail(error.localizedDescription, id: id) } }
         }
     }

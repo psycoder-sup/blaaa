@@ -5,6 +5,9 @@ import XCTest
 
 @MainActor final class DictationClipboardRecoveryTests: XCTestCase {
     func testConfirmedFallbackShowsAndDismissesNativeNoticeWithSettingsClosed() async throws {
+        guard ProcessInfo.processInfo.environment["BLAAA_SHOW_NOTICE_FIXTURE"] == "1" else {
+            throw XCTSkip("This fixture presents windows on the desktop.")
+        }
         _ = NSApplication.shared
         let screen = try XCTUnwrap(NSScreen.screens.first)
         for dismissWithNextSession in [false, true] {
@@ -25,7 +28,7 @@ import XCTest
             try await Task.sleep(for: .milliseconds(250))
             XCTAssertEqual(fixture.recoveryEvents, 0)
             XCTAssertEqual(fixture.pasteboard.writes, 0)
-            target.complete(.failure(TalkError("Insertion could not be confirmed")))
+            target.complete(.notDelivered("Insertion was refused before dispatch"))
             try await fixture.finish()
             try fixture.assertRecovered()
             XCTAssertEqual(fixture.recoveryEvents, 1)
@@ -79,7 +82,7 @@ import XCTest
         }
     }
 
-    func testDelayedInsertionFailureRecoversOnceAndRejectsNewerCopy() async throws {
+    func testDelayedPreflightFailureRecoversOnceAndRejectsNewerCopy() async throws {
         for newerCopy in [false, true] {
             let target = RecoveryTarget()
             let fixture = try RecoveryFixture(capture: { target })
@@ -88,7 +91,7 @@ import XCTest
             fixture.speech.ready = true
             try await waitForRecovery { target.attempts == 1 }
             if newerCopy { fixture.seedNewCopy() }
-            target.complete(.failure(TalkError("Focus changed or the AX write was unconfirmed")))
+            target.complete(.notDelivered("Focus changed before dispatch"))
             try await fixture.finish()
             XCTAssertEqual(target.attempts, 1)
             if newerCopy {
@@ -101,6 +104,125 @@ import XCTest
         }
     }
 
+    func testUnconfirmedDirectWriteThatReachesEditorDoesNotEmitCopyNotice() async throws {
+        let target = RecoveryTarget()
+        let fixture = try RecoveryFixture(capture: { target })
+        defer { fixture.close() }
+        let editor = NSTextView(frame: .zero)
+        try await fixture.release()
+        fixture.speech.ready = true
+        try await waitForRecovery { target.attempts == 1 }
+        editor.insertText(RecoveryFixture.corrected, replacementRange: NSRange(location: 0, length: 0))
+        target.complete(.unconfirmed("Direct write could not be confirmed"))
+        try await fixture.finish()
+        XCTAssertEqual(Array(editor.string.utf16), Array(RecoveryFixture.corrected.utf16))
+        XCTAssertFalse(fixture.model.expanded)
+        fixture.assertPreserved("previous copy")
+        XCTAssertEqual(fixture.model.text, RecoveryFixture.corrected)
+    }
+
+    func testNativePasteInsertsExactlyOnceAndRestoresClipboardRegardlessOfVerification() async throws {
+        for valueIsReadable in [false, true] {
+            let fixture = try RecoveryFixture(capture: { throw TalkError("No focused control") })
+            defer { fixture.close() }
+            let editor = NSTextView(frame: .zero)
+            editor.isRichText = false
+            let fallback = ClipboardPaste.Fallback(changeAtRelease: fixture.board.changeCount) { true }
+            var posts = 0
+            let outcome = try await ClipboardPaste.run(
+                RecoveryFixture.corrected, on: fixture.pasteboard, fallback: fallback,
+                verifyPaste: {
+                    XCTAssertEqual(fixture.board.string(forType: .string), RecoveryFixture.corrected)
+                    return valueIsReadable && editor.string == RecoveryFixture.corrected
+                }, canPost: { true }, post: {
+                    posts += 1
+                    XCTAssertTrue(editor.readSelection(from: fixture.board, type: .string))
+                }
+            )
+            XCTAssertEqual(Array(editor.string.utf16), Array(RecoveryFixture.corrected.utf16))
+            XCTAssertEqual(outcome, valueIsReadable ? .posted : .unconfirmed)
+            XCTAssertEqual(posts, 1)
+            XCTAssertEqual(fixture.board.string(forType: .string), "previous copy")
+            XCTAssertEqual(fixture.pasteboard.writes, 2)
+        }
+    }
+
+    func testFocusChangeBeforePostingKeepsOneRecoveryCopyWithoutInserting() async throws {
+        let target = RecoveryTarget()
+        let fixture = try RecoveryFixture(capture: { target })
+        defer { fixture.close() }
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 240, height: 120),
+                              styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let content = NSView(frame: .zero)
+        let editor = NSTextView(frame: .zero)
+        let otherEditor = NSTextView(frame: .zero)
+        content.addSubview(editor)
+        content.addSubview(otherEditor)
+        window.contentView = content
+        XCTAssertTrue(window.makeFirstResponder(editor))
+        XCTAssertFalse(window.isVisible)
+
+        let fallback = ClipboardPaste.Fallback(changeAtRelease: fixture.board.changeCount) { true }
+        try await fixture.release()
+        fixture.speech.ready = true
+        try await waitForRecovery { target.attempts == 1 }
+        let outcome = try await ClipboardPaste.run(RecoveryFixture.corrected, on: fixture.pasteboard, fallback: fallback,
+                                                   canPost: {
+            if fixture.board.string(forType: .string) == RecoveryFixture.corrected {
+                XCTAssertTrue(window.makeFirstResponder(otherEditor))
+            }
+            return window.firstResponder === editor
+        }, post: { XCTFail("Paste posted after focus moved") })
+        XCTAssertEqual(outcome, .copiedWithoutPosting)
+        XCTAssertEqual(fixture.recoveryEvents, 0)
+        target.complete(.fallbackCopied)
+        try await fixture.finish()
+        try fixture.assertRecovered()
+        XCTAssertFalse(fixture.model.expanded)
+        XCTAssertEqual(fixture.pasteboard.writes, 1)
+        XCTAssertTrue(editor.string.isEmpty)
+        XCTAssertTrue(otherEditor.string.isEmpty)
+    }
+
+    func testPostedPasteWithDelayedEditorUpdateOrNoReadDoesNotEmitCopyNotice() async throws {
+        for editorAcceptsPaste in [false, true] {
+            let target = RecoveryTarget()
+            let fixture = try RecoveryFixture(capture: { target })
+            defer { fixture.close() }
+            let editor = NSTextView(frame: .zero)
+            let fallback = ClipboardPaste.Fallback(changeAtRelease: fixture.board.changeCount) { true }
+            var queuedPayload: String?
+            var posts = 0
+            try await fixture.release()
+            fixture.speech.ready = true
+            try await waitForRecovery { target.attempts == 1 }
+            let outcome = try await ClipboardPaste.run(RecoveryFixture.corrected, on: fixture.pasteboard, fallback: fallback,
+                                                       verifyPaste: { !editor.string.isEmpty }, canPost: { true }, post: {
+                posts += 1
+                if editorAcceptsPaste { queuedPayload = fixture.board.string(forType: .string) }
+            })
+            XCTAssertEqual(outcome, .unconfirmed)
+            target.complete(.unconfirmed("Posted paste could not be confirmed"))
+            try await fixture.finish()
+            XCTAssertEqual(fixture.model.text, RecoveryFixture.corrected)
+            XCTAssertEqual(fixture.recoveryEvents, 0)
+            XCTAssertFalse(fixture.model.expanded)
+            XCTAssertEqual(fixture.board.string(forType: .string), "previous copy")
+            XCTAssertEqual(fixture.pasteboard.writes, 2)
+            if let queuedPayload {
+                editor.insertText(queuedPayload, replacementRange: NSRange(location: 0, length: 0))
+            }
+            let expected = editorAcceptsPaste ? RecoveryFixture.corrected : ""
+            XCTAssertEqual(Array(editor.string.utf16), Array(expected.utf16))
+            XCTAssertEqual(posts, 1)
+            XCTAssertEqual(target.attempts, 1)
+            XCTAssertEqual(fixture.recoveryEvents, 0)
+        }
+    }
+
     func testSuccessfulInsertionKeepsTheClipboard() async throws {
         let target = RecoveryTarget()
         let fixture = try RecoveryFixture(capture: { target })
@@ -108,7 +230,7 @@ import XCTest
         try await fixture.release()
         fixture.speech.ready = true
         try await waitForRecovery { target.attempts == 1 }
-        target.complete(.success(.inserted("confirmed")))
+        target.complete(.inserted("confirmed"))
         try await fixture.finish()
         fixture.assertPreserved("previous copy")
         XCTAssertEqual(fixture.model.status, "confirmed")
@@ -154,7 +276,7 @@ import XCTest
         fixture.model.cancel("canceled")
         fixture.model.holdButton(true)
         try await waitForRecovery { fixture.model.recording }
-        target.complete(.failure(TalkError("Late write could not be confirmed")))
+        target.complete(.unconfirmed("Late write could not be confirmed"))
         try await waitForRecovery { target.stopped }
         fixture.assertPreserved("previous copy")
         XCTAssertTrue(fixture.model.recording)
@@ -174,32 +296,18 @@ import XCTest
         XCTAssertNotEqual(fixture.board.string(forType: .string), RecoveryFixture.corrected)
     }
 
-    func testUnverifiedTemporaryPasteLeavesOneCopyAfterDelayedCallback() async throws {
-        for verified in [false, true] {
-            let fixture = try RecoveryFixture(capture: { throw TalkError("No focused control") })
-            defer { fixture.close() }
-            let fallback = ClipboardPaste.Fallback(changeAtRelease: fixture.board.changeCount) { true }
-            var posts = 0
-            var inspected = false
-            let outcome = try await ClipboardPaste.run(
-                RecoveryFixture.corrected, on: fixture.pasteboard, fallback: fallback, verifyPaste: {
-                    inspected = true
-                    XCTAssertEqual(fixture.board.string(forType: .string), RecoveryFixture.corrected)
-                    return verified
-                }, canPost: { true }, post: { posts += 1 }
-            )
-            XCTAssertTrue(inspected)
-            XCTAssertEqual(posts, 1)
-            if verified {
-                XCTAssertEqual(outcome, .posted)
-                XCTAssertEqual(fixture.board.string(forType: .string), "previous copy")
-                XCTAssertEqual(fixture.pasteboard.writes, 2)
-            } else {
-                XCTAssertEqual(outcome, .copied)
-                try fixture.assertManualPaste()
-                XCTAssertEqual(fixture.pasteboard.writes, 1)
-            }
-        }
+    func testPasteCannotBorrowClipboardAfterAnIndependentCopy() async throws {
+        let fixture = try RecoveryFixture(capture: { throw TalkError("No focused control") })
+        defer { fixture.close() }
+        let changeAtRelease = fixture.board.changeCount
+        fixture.seedNewCopy()
+        do {
+            _ = try await ClipboardPaste.run(RecoveryFixture.corrected, on: fixture.pasteboard,
+                                             expectedClipboardChange: changeAtRelease, canPost: { true },
+                                             post: { XCTFail("Paste posted using a newer clipboard") })
+            XCTFail("Paste should end before borrowing the clipboard")
+        } catch {}
+        fixture.assertPreserved("newer copy")
     }
 
     func testDelayedTemporaryPasteDoesNotOverwriteNewCopyOrLeaveProtectedText() async throws {
@@ -342,20 +450,20 @@ import XCTest
 }
 
 @MainActor private final class RecoveryTarget: DictationInsertionTarget {
-    private var callback: CheckedContinuation<DictationDelivery, Error>?
+    private var callback: CheckedContinuation<DictationDelivery, Never>?
     private(set) var attempts = 0
     private(set) var stopped = false
     func invalidate() {}
     func validate(text: String) -> Bool { true }
     func stopObserving() { stopped = true }
     func insert(_ text: String, allowPaste: Bool, recovery: ClipboardPaste.Recovery?,
-                forceSelectedTextForFixture: Bool) async throws -> DictationDelivery {
+                forceSelectedTextForFixture: Bool) async -> DictationDelivery {
         attempts += 1
         XCTAssertEqual(text, RecoveryFixture.corrected)
-        return try await withCheckedThrowingContinuation { callback = $0 }
+        return await withCheckedContinuation { callback = $0 }
     }
-    func complete(_ result: Result<DictationDelivery, Error>) {
-        callback?.resume(with: result)
+    func complete(_ result: DictationDelivery) {
+        callback?.resume(returning: result)
         callback = nil
     }
 }
