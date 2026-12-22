@@ -42,6 +42,13 @@ import OptionTalkCore
         }
         return !isSecure(focused)
     }
+    static func allowsDictationClipboardRecovery() -> Bool {
+        guard !IsSecureEventInputEnabled() else { return false }
+        let focused = AX.focused() ?? NSWorkspace.shared.frontmostApplication.flatMap {
+            element(AXUIElementCreateApplication($0.processIdentifier), kAXFocusedUIElementAttribute)
+        }
+        return focused.map { !isSecure($0) } ?? true
+    }
     static func range(_ element: AXUIElement) -> CFRange? {
         guard let value = get(element, kAXSelectedTextRangeAttribute), CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
         var range = CFRange()
@@ -81,11 +88,22 @@ import OptionTalkCore
     }
 }
 
+enum DictationDelivery {
+    case inserted(String)
+    case copied
+    case failed(String)
+}
+
+struct ProtectedInsertion: LocalizedError {
+    var errorDescription: String? { "Secure Input 또는 보안 필드라 입력하지 않습니다." }
+}
+
 @MainActor protocol DictationInsertionTarget: AnyObject {
     func invalidate()
     func validate(text: String) -> Bool
     func stopObserving()
-    func insert(_ text: String, allowPaste: Bool, forceSelectedTextForFixture: Bool) async throws -> String
+    func insert(_ text: String, allowPaste: Bool, recovery: ClipboardPaste.Recovery?,
+                forceSelectedTextForFixture: Bool) async throws -> DictationDelivery
 }
 
 @MainActor final class InsertionTarget: DictationInsertionTarget {
@@ -100,17 +118,17 @@ import OptionTalkCore
     private var observer: AXObserver?
     private var watched: [(AXUIElement, String)] = []
     init(expectedPID: pid_t? = nil, requireCollapsedCaret: Bool = false) throws {
+        guard !IsSecureEventInputEnabled() else { throw ProtectedInsertion() }
         guard AXIsProcessTrusted() else { throw TalkError("손쉬운 사용 권한이 필요합니다.") }
         guard let app = NSWorkspace.shared.frontmostApplication,
               expectedPID == nil || app.processIdentifier == expectedPID,
-              let element = AX.focused(in: app.processIdentifier),
-              let window = AX.containingWindow(of: element) else { throw TalkError("입력할 텍스트 필드에 커서를 놓아 주세요.") }
+              let element = AX.focused(in: app.processIdentifier) else { throw TalkError("입력할 텍스트 필드에 커서를 놓아 주세요.") }
+        initial = try Self.fingerprint(pid: app.processIdentifier, element: element)
+        guard let window = AX.containingWindow(of: element) else { throw TalkError("입력할 텍스트 필드에 커서를 놓아 주세요.") }
         pid = app.processIdentifier; self.element = element; self.window = window
         application = app
         launchDate = app.launchDate
         requiresFocusedWindow = requireCollapsedCaret
-        initial = try Self.fingerprint(pid: pid, element: element)
-        guard !initial.secure else { throw TalkError("Secure Input 또는 보안 필드라 입력하지 않습니다. \(AX.describe(element))") }
         guard initial.editable else { throw TalkError("편집 가능한 필드인지 확인하지 못했습니다. \(AX.describe(element))") }
         if requireCollapsedCaret {
             let range = NSRange(location: initial.location, length: initial.length)
@@ -136,7 +154,7 @@ import OptionTalkCore
         }
     }
     private static func fingerprint(pid: pid_t, element: AXUIElement) throws -> TargetFingerprint {
-        if AX.isSecure(element) { throw TalkError("Secure Input 또는 보안 필드라 입력하지 않습니다.") }
+        if AX.isSecure(element) { throw ProtectedInsertion() }
         let role = AX.get(element, kAXRoleAttribute) as? String ?? ""
         guard let range = AX.range(element), let value = AX.get(element, kAXValueAttribute) as? String else {
             throw TalkError("이 필드는 안전한 선택 범위 확인을 지원하지 않습니다.")
@@ -171,12 +189,13 @@ import OptionTalkCore
         }
         observer = nil; watched = []
     }
-    func insert(_ text: String, allowPaste: Bool, forceSelectedTextForFixture: Bool = false) async throws -> String {
-        guard validate(text: text) else { throw TalkError("입력 대상이나 커서가 바뀌었습니다. 패널에서 텍스트를 복사해 주세요.") }
+    func insert(_ text: String, allowPaste: Bool, recovery: ClipboardPaste.Recovery? = nil,
+                forceSelectedTextForFixture: Bool = false) async throws -> DictationDelivery {
+        guard !Task.isCancelled, validate(text: text) else { throw TalkError("입력 대상이나 커서가 바뀌었습니다.") }
         let updatedValue = NSMutableString(string: initial.value)
         updatedValue.replaceCharacters(in: NSRange(location: initial.location, length: initial.length), with: text)
         let expected = updatedValue as String
-        guard !expected.utf16.elementsEqual(initial.value.utf16) else { return "선택한 텍스트가 이미 인식 결과와 같습니다." }
+        guard !expected.utf16.elementsEqual(initial.value.utf16) else { return .inserted("선택한 텍스트가 이미 인식 결과와 같습니다.") }
 
         let web = AX.isWebContent(element)
         let selectedTextWritable = AX.settable(element, kAXSelectedTextAttribute)
@@ -191,18 +210,20 @@ import OptionTalkCore
                 try await Task.sleep(nanoseconds: 180_000_000)
             }
             if verifyValue(expected, route: "ax", textLength: text.count) {
-                return "대상 필드에 입력된 것을 확인했습니다."
+                return .inserted("대상 필드에 입력된 것을 확인했습니다.")
             }
             let hint = web && !allowPaste ? " 다음 받아쓰기부터 설정의 웹 입력 호환을 켤 수 있습니다." : ""
-            throw TalkError("직접 입력 후 대상 필드 반영을 확인하지 못했습니다. 패널에서 텍스트를 복사해 주세요." + hint)
+            throw TalkError("직접 입력 후 대상 필드 반영을 확인하지 못했습니다." + hint)
         }
         guard allowPaste, !forceSelectedTextForFixture else {
-            throw TalkError("이 필드는 직접 입력을 지원하지 않습니다. 패널의 텍스트를 복사하거나 설정에서 붙여넣기를 허용해 주세요.")
+            throw TalkError("이 필드는 직접 입력을 지원하지 않습니다.")
         }
-        guard try await paste(text, expected: expected, forCompanion: false) == .inserted else {
-            throw TalkError("붙여넣기 후 대상 필드 반영을 확인하지 못했습니다. 입력란을 확인한 뒤 필요하면 패널에서 복사해 주세요.")
+        switch try await paste(text, expected: expected, forCompanion: false, recovery: recovery) {
+        case .inserted: return .inserted("대상 필드에 붙여넣은 것을 확인했습니다.")
+        case .copiedToMacClipboard: return .copied
+        case .unconfirmed, .unsafe:
+            throw TalkError("붙여넣기 후 대상 필드 반영을 확인하지 못했습니다.")
         }
-        return "대상 필드에 붙여넣은 것을 확인했습니다."
     }
 
     func pasteCompanionText(_ text: String, isCurrent: () -> Bool,
@@ -217,9 +238,10 @@ import OptionTalkCore
     }
 
     private func paste(_ text: String, expected: String, forCompanion: Bool,
-                       isCurrent: () -> Bool = { true }, fallback: ClipboardPaste.Fallback? = nil) async throws -> Delivery {
+                       isCurrent: () -> Bool = { true }, fallback: ClipboardPaste.Fallback? = nil,
+                       recovery: ClipboardPaste.Recovery? = nil) async throws -> Delivery {
         guard CGPreflightPostEventAccess() else {
-            throw TalkError("이 앱의 붙여넣기 전송 권한을 확인할 수 없습니다. 패널에서 텍스트를 복사해 주세요.")
+            throw TalkError("이 앱의 붙여넣기 전송 권한을 확인할 수 없습니다.")
         }
         guard let down = CGEvent(keyboardEventSource: nil, virtualKey: 9, keyDown: true),
               let up = CGEvent(keyboardEventSource: nil, virtualKey: 9, keyDown: false) else {
@@ -229,7 +251,10 @@ import OptionTalkCore
             event.flags = .maskCommand
             event.setIntegerValueField(.eventSourceUserData, value: 0x4F50544B)
         }
-        let posted = try await ClipboardPaste.run(text, fallback: fallback, canPost: {
+        let result = try await ClipboardPaste.run(text, on: recovery?.board ?? NSPasteboard.general,
+                                                  fallback: recovery?.fallback ?? fallback, verifyPaste: forCompanion ? nil : {
+            self.verifyValue(expected, route: "paste", textLength: text.count)
+        }, canPost: {
             self.validate(text: text) &&
                 CGEventSource.flagsState(.combinedSessionState)
                     .intersection([.maskAlternate, .maskCommand, .maskControl, .maskShift]).isEmpty &&
@@ -239,17 +264,19 @@ import OptionTalkCore
             down.postToPid(self.pid)
             up.postToPid(self.pid)
         })
-        guard posted else { return .copiedToMacClipboard }
-        if forCompanion {
-            guard !Task.isCancelled, !application.isTerminated, matchesFocusedWindow(),
-                  let focused = AX.focused(in: pid), CFEqual(focused, element),
-                  let currentWindow = AX.containingWindow(of: focused), CFEqual(currentWindow, window),
-                  !AX.isSecure(focused),
-                  (AX.get(element, kAXValueAttribute) as? String)?.utf16.elementsEqual(expected.utf16) == true
-            else { return .unconfirmed }
-            return .inserted
+        switch result {
+        case .copied: return .copiedToMacClipboard
+        case .unconfirmed: return .unconfirmed
+        case .posted: break
         }
-        return verifyValue(expected, route: "paste", textLength: text.count) ? .inserted : .unconfirmed
+        guard forCompanion else { return .inserted }
+        guard !Task.isCancelled, !application.isTerminated, matchesFocusedWindow(),
+              let focused = AX.focused(in: pid), CFEqual(focused, element),
+              let currentWindow = AX.containingWindow(of: focused), CFEqual(currentWindow, window),
+              !AX.isSecure(focused),
+              (AX.get(element, kAXValueAttribute) as? String)?.utf16.elementsEqual(expected.utf16) == true
+        else { return .unconfirmed }
+        return .inserted
     }
 
     private func verifyValue(_ expected: String, route: String, textLength: Int) -> Bool {
@@ -264,6 +291,15 @@ import OptionTalkCore
     }
 }
 
+@MainActor protocol InsertionPasteboard {
+    var changeCount: Int { get }
+    var pasteboardItems: [NSPasteboardItem]? { get }
+    func prepareForNewContents(with options: NSPasteboard.ContentsOptions) -> Int
+    func writeObjects(_ objects: [any NSPasteboardWriting]) -> Bool
+}
+
+extension NSPasteboard: InsertionPasteboard {}
+
 /// Coordinates temporary clipboard ownership across the two Blaaa dictation paths.
 @MainActor enum ClipboardPaste {
     private static var busy = false
@@ -273,9 +309,18 @@ import OptionTalkCore
         let allowsCopy: @MainActor () -> Bool
     }
 
-    static func copy(_ text: String, on clipboard: NSPasteboard = .general, fallback: Fallback) -> Bool {
-        guard !busy, fallback.allowsCopy(), !Task.isCancelled,
-              clipboard.changeCount == fallback.changeAtRelease else { return false }
+    @MainActor struct Recovery {
+        let board: any InsertionPasteboard
+        let fallback: Fallback
+
+        func copy(_ text: String) -> Bool { ClipboardPaste.copy(text, on: board, fallback: fallback) }
+    }
+
+    enum Outcome { case posted, copied, unconfirmed }
+
+    static func copy(_ text: String, on clipboard: any InsertionPasteboard = NSPasteboard.general, fallback: Fallback) -> Bool {
+        guard !busy, !Task.isCancelled, clipboard.changeCount == fallback.changeAtRelease,
+              fallback.allowsCopy() else { return false }
         // Unlike a temporary paste, this is deliberately the new user clipboard content.
         let item = NSPasteboardItem()
         guard item.setString(text, forType: .string), clipboard.changeCount == fallback.changeAtRelease else { return false }
@@ -283,9 +328,9 @@ import OptionTalkCore
         return clipboard.changeCount == ownedChange && clipboard.writeObjects([item]) && clipboard.changeCount == ownedChange
     }
 
-    /// Returns false only if no event was posted and the transcript became the fallback clipboard item.
-    static func run(_ text: String, on clipboard: NSPasteboard = .general, fallback: Fallback? = nil,
-                    canPost: () -> Bool, post: () -> Void) async throws -> Bool {
+    static func run(_ text: String, on clipboard: any InsertionPasteboard = NSPasteboard.general,
+                    fallback: Fallback? = nil, verifyPaste: (() -> Bool)? = nil,
+                    canPost: () -> Bool, post: () -> Void) async throws -> Outcome {
         guard !busy, !Task.isCancelled, canPost() else {
             throw TalkError("커서나 붙여넣기 상태가 바뀌어 중단했습니다.")
         }
@@ -309,20 +354,24 @@ import OptionTalkCore
         }
         let ownedChange = clipboard.prepareForNewContents(with: .currentHostOnly)
         var keepFallback = false
+        func canKeepFallback() -> Bool {
+            guard let fallback, originalChange == fallback.changeAtRelease, !Task.isCancelled,
+                  fallback.allowsCopy() else { return false }
+            return clipboard.changeCount == ownedChange
+        }
         defer {
             if !keepFallback && InsertionPolicy.shouldRestoreClipboard(ownedChange: ownedChange, currentChange: clipboard.changeCount) {
                 let restoredChange = clipboard.prepareForNewContents(with: .currentHostOnly)
-                if !saved.isEmpty, clipboard.changeCount == restoredChange { clipboard.writeObjects(saved) }
+                if !saved.isEmpty, clipboard.changeCount == restoredChange { _ = clipboard.writeObjects(saved) }
             }
         }
         guard clipboard.changeCount == ownedChange, clipboard.writeObjects([payload]) else {
             throw TalkError("클립보드 쓰기에 실패했습니다.")
         }
         guard canPost(), !Task.isCancelled, clipboard.changeCount == ownedChange else {
-            if let fallback, originalChange == fallback.changeAtRelease, fallback.allowsCopy(),
-               !Task.isCancelled, clipboard.changeCount == ownedChange {
+            if canKeepFallback() {
                 keepFallback = true
-                return false
+                return .copied
             }
             throw TalkError("대상 또는 클립보드 변경으로 붙여넣기를 취소했습니다.")
         }
@@ -331,6 +380,10 @@ import OptionTalkCore
         await Task.detached {
             try? await Task.sleep(for: .milliseconds(400))
         }.value
-        return true
+        if let verifyPaste, Task.isCancelled || !verifyPaste() {
+            keepFallback = canKeepFallback()
+            return keepFallback ? .copied : .unconfirmed
+        }
+        return .posted
     }
 }

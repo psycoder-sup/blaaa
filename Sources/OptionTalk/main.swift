@@ -25,6 +25,7 @@ import BlaaaCompanionLink
         allowsInsertion: { [weak self] in self?.model.busy == false }
     )
     private var companionSubscription: AnyCancellable?
+    private var dictationStatusSubscription: AnyCancellable?
     private let companionToggle = NSMenuItem()
     private let companionPair = NSMenuItem()
     private let companionStatus = NSMenuItem()
@@ -79,7 +80,13 @@ import BlaaaCompanionLink
         panel = OverlayPanel(model: model, companionControls: companionControls(inTestWindow: false),
                              lookupCaret: CaretGeometry.lookup)
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        statusItem.button?.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: "Blaaa")
+        dictationStatusSubscription = model.$status.map { $0 == AppModel.clipboardRecoveryStatus }
+            .removeDuplicates().sink { [weak self] copied in
+                let message = copied ? AppModel.clipboardRecoveryStatus : "Blaaa"
+                self?.statusItem.button?.image = NSImage(systemSymbolName: copied ? "document.on.clipboard" : "waveform",
+                                                       accessibilityDescription: message)
+                self?.statusItem.button?.toolTip = message
+            }
         let menu = NSMenu()
         menu.addItem(withTitle: "패널 보기", action: #selector(showPanel), keyEquivalent: "")
         menu.addItem(withTitle: "패널 위치 초기화", action: #selector(resetPanelPosition), keyEquivalent: "")

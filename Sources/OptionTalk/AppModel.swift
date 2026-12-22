@@ -5,6 +5,7 @@ import SwiftUI
 import OptionTalkCore
 
 @MainActor final class AppModel: ObservableObject {
+    static let clipboardRecoveryStatus = "클립보드에 복사했습니다. ⌘V로 붙여넣으세요."
     @Published var status = "왼쪽 Option을 누른 채 말하세요"
     @Published var shortcut = OptionSide(rawValue: UserDefaults.standard.string(forKey: "optionSide") ?? "left") ?? .left {
         didSet {
@@ -378,8 +379,10 @@ import OptionTalkCore
         guard recording, let speech else { return }
         speech.endInput()
         guard let id = machine.release() else { return }
+        let clipboard = sessionFixture == nil ? NSPasteboard.general : sessionFixture?.clipboard
+        let clipboardChange = clipboard?.changeCount
         // The trigger release chooses the only candidate destination, before speech finalization suspends.
-        var captureFailure: String?
+        var captureFailure: Error?
         if captureTarget {
             do {
                 if let capture = sessionFixture?.captureTarget {
@@ -389,31 +392,64 @@ import OptionTalkCore
                 }
                 PipelineDiagnostics.shared.record("RELEASE_TARGET_CAPTURED")
             } catch {
-                captureFailure = error.localizedDescription
+                captureFailure = error
                 PipelineDiagnostics.shared.record("RELEASE_TARGET_CAPTURE_FAILED")
             }
         } else {
-            captureFailure = "키를 놓은 시점의 입력 대상을 확인하지 못했습니다."
+            captureFailure = TalkError("키를 놓은 시점의 입력 대상을 확인하지 못했습니다.")
+        }
+        let isCurrent = { [weak self] in self?.machine.id == id && !Task.isCancelled }
+        let allowsRecovery = sessionFixture?.allowsClipboardRecovery ?? AX.allowsDictationClipboardRecovery
+        let recovery: ClipboardPaste.Recovery?
+        if let clipboard, let clipboardChange {
+            let safeAtRelease = !(captureFailure is ProtectedInsertion) && (target != nil || allowsRecovery())
+            recovery = .init(board: clipboard, fallback: .init(changeAtRelease: clipboardChange) {
+                safeAtRelease && isCurrent() && allowsRecovery()
+            })
+        } else {
+            recovery = nil
         }
         stopMeter(); preview = ""; status = "최종 문장 정리 중…"; timeout?.cancel()
         timeout = Task { try? await Task.sleep(nanoseconds: 15_000_000_000); if !Task.isCancelled, self.machine.id == id { self.cancel("처리 시간이 초과되어 취소했습니다.") } }
         work = Task {
             do {
                 let final = try await speech.finish()
-                guard machine.id == id else { return }
-                guard !final.isEmpty else { fail("인식된 음성이 없습니다.", id: id); return }
-                let transcript = publishFinalTranscript(final)
-                guard let target else {
-                    fail("\(captureFailure ?? "입력 대상을 확인하지 못했습니다.") 패널에서 텍스트를 복사해 주세요.", id: id)
+                guard isCurrent() else { return }
+                guard !final.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    fail("인식된 음성이 없습니다.", id: id)
                     return
                 }
-                self.target = nil
-                defer { target.stopObserving() }
-                timeout?.cancel()
-                let result = try await target.insert(transcript.corrected, allowPaste: sessionFixture?.allowPaste ?? allowPaste, forceSelectedTextForFixture: false)
-                PipelineDiagnostics.shared.record("INSERT_REQUEST_COMPLETED")
-                guard machine.id == id else { return }
-                _ = machine.finish(id); cancelResources(); status = result; error = false
+                let transcript = publishFinalTranscript(final)
+                guard isCurrent() else { return }
+                let result: DictationDelivery
+                do {
+                    guard let target else { throw captureFailure ?? TalkError("입력 대상을 확인하지 못했습니다.") }
+                    self.target = nil
+                    defer { target.stopObserving() }
+                    timeout?.cancel()
+                    result = try await target.insert(transcript.corrected, allowPaste: sessionFixture?.allowPaste ?? allowPaste,
+                                                     recovery: recovery, forceSelectedTextForFixture: false)
+                    PipelineDiagnostics.shared.record("INSERT_REQUEST_COMPLETED")
+                } catch {
+                    guard isCurrent() else { return }
+                    if !(error is ProtectedInsertion), !transcript.corrected.isEmpty, recovery?.copy(transcript.corrected) == true {
+                        result = .copied
+                    } else {
+                        result = .failed(error.localizedDescription + " 패널에서 텍스트를 복사해 주세요.")
+                    }
+                }
+                guard isCurrent() else { return }
+                let message: String
+                switch result {
+                case .inserted(let inserted): message = inserted
+                case .copied:
+                    PipelineDiagnostics.shared.record("FINAL_COPIED_TO_CLIPBOARD")
+                    message = Self.clipboardRecoveryStatus
+                case .failed(let failure):
+                    fail(failure, id: id)
+                    return
+                }
+                _ = machine.finish(id); cancelResources(); status = message; error = false
             } catch { if machine.id == id { fail(error.localizedDescription, id: id) } }
         }
     }
