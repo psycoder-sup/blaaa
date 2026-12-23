@@ -15,7 +15,6 @@ import BlaaaCompanionLink
     private var returnsToTestField = false
     private var activeAppSubscription: AnyCancellable?
     private var listeningPanel: OverlayPanel!
-    private(set) var dictionaryWindow: DictionaryWindow?
     var testWindow: NSWindow?
     private(set) weak var testEditor: CompanionTestEditor?
     var statusItem: NSStatusItem!
@@ -41,15 +40,13 @@ import BlaaaCompanionLink
     private let companionRememberStatus = NSMenuItem()
     private let companionForget = NSMenuItem()
     private let companionStore: (any RememberedDeviceStore)?
-    private let presentDictionary: @MainActor (NSWindow) -> Void
+    private let settingsPresentation: (@MainActor (NSWindow) -> Void)?
 
-    init(model: AppModel, companionStore: (any RememberedDeviceStore)? = nil, presentDictionary: @escaping @MainActor (NSWindow) -> Void = { window in
-        NSApp.activate()
-        window.makeKeyAndOrderFront(nil)
-    }) {
+    init(model: AppModel, companionStore: (any RememberedDeviceStore)? = nil,
+         settingsPresentation: (@MainActor (NSWindow) -> Void)? = nil) {
         self.model = model
         self.companionStore = companionStore
-        self.presentDictionary = presentDictionary
+        self.settingsPresentation = settingsPresentation
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -167,18 +164,36 @@ import BlaaaCompanionLink
 
     @objc func showSettings() { presentSettings() }
 
-    func presentSettings(_ section: SettingsSection? = nil) {
-        rememberDictationTarget()
+    func presentSettings(_ section: SettingsSection? = nil, dictionary route: DictionaryRoute? = nil) {
+        if settingsPresentation == nil { rememberDictationTarget() }
         if settingsWindow == nil {
-            activeAppSubscription = NSWorkspace.shared.notificationCenter
-                .publisher(for: NSWorkspace.didActivateApplicationNotification)
-                .receive(on: RunLoop.main)
-                .sink { [weak self] _ in self?.rememberDictationTarget() }
-            settingsWindow = SettingsWindow(model: model, companion: companionControls(inTestWindow: false), updates: updates) { [weak self] down in
+            let settings = SettingsWindow(model: model, companion: companionControls(inTestWindow: false),
+                                          updates: updates) { [weak self] down in
                 self?.holdFromSettings(down)
             }
+            if settingsPresentation == nil {
+                settings.window.center()
+                activeAppSubscription = NSWorkspace.shared.notificationCenter
+                    .publisher(for: NSWorkspace.didActivateApplicationNotification)
+                    .receive(on: RunLoop.main)
+                    .sink { [weak self] _ in self?.rememberDictationTarget() }
+            }
+            settingsWindow = settings
         }
-        settingsWindow?.present(section)
+        guard let settingsWindow else { return }
+        settingsWindow.navigate(to: section, dictionary: route)
+        let window = settingsWindow.window
+        if let settingsPresentation {
+            settingsPresentation(window)
+        } else {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            if route != nil {
+                NSApp.activate()
+            } else {
+                NSApp.activate(ignoringOtherApps: section == nil)
+            }
+            window.makeKeyAndOrderFront(nil)
+        }
     }
 
     private func rememberDictationTarget() {
@@ -215,18 +230,14 @@ import BlaaaCompanionLink
         item.target = self
         item.setAccessibilityIdentifier("BlaaaUserDictionaryMenu")
         model.openDictionary = { [weak self] route in self?.showDictionary(route) }
-        model.dictionaryIsKey = { [weak self] in self?.dictionaryWindow?.window.isKeyWindow == true }
+        model.dictionaryIsKey = { [weak self] in self?.settingsWindow?.isDictionaryKey == true }
     }
 
     @objc func showDictionaryFromMenu() { showDictionary(.browse) }
 
     func showDictionary(_ route: DictionaryRoute) {
         guard !model.busy else { return }
-        if dictionaryWindow == nil { dictionaryWindow = DictionaryWindow(model: model) }
-        if let dictionaryWindow {
-            dictionaryWindow.navigate(route)
-            presentDictionary(dictionaryWindow.window)
-        }
+        presentSettings(.dictionary, dictionary: route)
     }
     func menuNeedsUpdate(_ menu: NSMenu) {
         companionStatus.title = companion.status

@@ -60,7 +60,6 @@
 "dictionary.deleted" = "This entry has already been deleted.";
 "dictionary.edit" = "Edit Entry";
 "dictionary.empty" = "No entries yet.";
-"dictionary.emptyDetail" = "Create an entry with the spelling you want and the pronunciations Blaaa should recognize.";
 "dictionary.entryAX" = "%1$@, pronunciations: %2$@";
 "dictionary.error.blankAlias" = "Enter at least one pronunciation.";
 "dictionary.error.blankSpelling" = "Enter a spelling.";
@@ -81,7 +80,6 @@
 "dictionary.new" = "New Entry";
 "dictionary.newTitle" = "New Dictionary Entry";
 "dictionary.noResults" = "No search results.";
-"dictionary.open" = "Open Dictionary";
 "dictionary.originalUnavailable" = "The original transcript is gone. You can enter a pronunciation manually.";
 "dictionary.pendingEdit" = "Save or cancel your edits before opening another entry.";
 "dictionary.preview" = "Preview: %1$@ → %2$@";
@@ -95,14 +93,12 @@
 "dictionary.scope" = "Applies to both Nano and Apple on-device dictation on this Mac.";
 "dictionary.search" = "Search Dictionary";
 "dictionary.selectAlias" = "Select the words from the original transcript to use as a pronunciation.";
-"dictionary.selectEntry" = "Select an entry to edit";
 "dictionary.selectOriginalAX" = "Select Original Dictation Text";
 "dictionary.settings.detail" = "Manage spellings and pronunciations for dictation.";
 "dictionary.spelling" = "Preferred Spelling";
 "dictionary.spellingExample" = "e.g. DemoKit";
 "dictionary.stop" = "Stop Recording";
 "dictionary.waitForDictation" = "Finish dictation before recording a pronunciation.";
-"dictionary.window" = "Blaaa User Dictionary";
 "fixture.phraseMissing" = "The reference phrase wasn’t recognized.";
 "fixture.speechFailed" = "Speech file check failed: %1$@";
 "fixture.speechPassed" = "Two speech file checks passed (no microphone).";

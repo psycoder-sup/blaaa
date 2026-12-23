@@ -83,9 +83,9 @@ import BlaaaCompanionLink
             try await capture(window, into: destination.appendingPathComponent("permissions-\(language ?? "en").png"))
             window.close()
             app.showDictionary(.browse)
-            guard let dictionary = app.dictionaryWindow?.window else { return false }
-            try await capture(dictionary, into: destination.appendingPathComponent("dictionary-\(language ?? "en").png"))
-            dictionary.close()
+            guard settingsWindow === app.settingsWindow, settingsWindow.navigation.showsDictionary else { return false }
+            try await capture(window, into: destination.appendingPathComponent("dictionary-\(language ?? "en").png"))
+            window.close()
             return true
         } catch {
             print("FAIL localization screenshot: \(error.localizedDescription)")

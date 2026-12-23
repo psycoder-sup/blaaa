@@ -5,6 +5,7 @@ import SwiftUI
 struct SettingsView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var navigation: SettingsNavigation
+    @ObservedObject var dictionaryEditor: DictionaryEditor
     let companion: CompanionControls
     let updates: AppUpdater?
     let hold: (Bool) -> Void
@@ -19,7 +20,7 @@ struct SettingsView: View {
     private var sidebarBackground: Color { dark ? Color(white: 0.112) : Color(white: 0.938) }
     private var groupBackground: Color { dark ? Color(white: 0.116) : .white }
     private var separator: Color { .primary.opacity(contrast == .increased ? 0.23 : 0.085) }
-    private var searching: Bool { !navigation.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var searching: Bool { navigation.isSearching }
     private var results: [SettingsSearchResult] {
         SettingsSearchResult.find(navigation.query, hasTranscript: model.finalTranscript != nil,
                                   hasCorrections: !(model.finalTranscript?.corrections.isEmpty ?? true))
@@ -74,7 +75,7 @@ struct SettingsView: View {
             }
         }
         .padding(.horizontal, 11)
-        .padding(.top, 51)
+        .padding(.top, 59)
     }
 
     private var search: some View {
@@ -114,72 +115,46 @@ struct SettingsView: View {
     }
 
     private var detail: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                HStack(spacing: 0) {
-                    historyButton(L10n.text("navigation.back"), symbol: "chevron.left", id: "Back",
-                                  enabled: navigation.canGoBack, action: navigation.back)
-                    Rectangle().fill(separator).frame(width: 1, height: 14)
-                    historyButton(L10n.text("navigation.forward"), symbol: "chevron.right", id: "Forward",
-                                  enabled: navigation.canGoForward, action: navigation.forward)
-                }
-                .background(.primary.opacity(dark ? 0.075 : 0.055), in: Capsule())
-                .overlay { Capsule().strokeBorder(separator).allowsHitTesting(false) }
-                Spacer()
-            }
-            .padding(.leading, 16)
-            .frame(height: 32)
-            .padding(.bottom, 14)
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
-                        Text(searching ? L10n.text("settings.search.results") : navigation.destination.section.title)
-                            .font(.system(size: 22, weight: .semibold))
-                            .accessibilityAddTraits(.isHeader)
-                            .id("top")
-                        if searching {
-                            searchResults
-                        } else {
-                            page(navigation.destination.section)
-                        }
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.top, 8)
-                    .padding(.bottom, 22)
-                    .frame(maxWidth: 800)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .onChange(of: navigation.destination) { _, destination in
-                    if let group = destination.group {
-                        proxy.scrollTo(group, anchor: .top)
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    Text(searching ? L10n.text("settings.search.results") : navigation.destination.section.title)
+                        .font(.system(size: 22, weight: .semibold))
+                        .accessibilityAddTraits(.isHeader)
+                        .padding(.top, 8)
+                        .id("top")
+                    if searching {
+                        searchResults
                     } else {
-                        proxy.scrollTo("top", anchor: .top)
+                        page(navigation.destination.section)
                     }
                 }
-                .onChange(of: searching) { _, active in
-                    if active { proxy.scrollTo("top", anchor: .top) }
+                .padding(.horizontal, 20)
+                .padding(.bottom, 22)
+                .frame(maxWidth: 800)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .onChange(of: navigation.destination) { _, destination in
+                searchFocused = false
+                if let group = destination.group {
+                    proxy.scrollTo(group, anchor: .top)
+                } else {
+                    proxy.scrollTo("top", anchor: .top)
+                }
+            }
+            .onChange(of: searching) { _, active in
+                if active { proxy.scrollTo("top", anchor: .top) }
+            }
+            .onChange(of: dictionaryEditor.draft?.id) { _, id in
+                if id != nil && navigation.showsDictionary { proxy.scrollTo("top", anchor: .top) }
+            }
+            .onChange(of: dictionaryEditor.message) { _, message in
+                if message != nil && navigation.showsDictionary {
+                    proxy.scrollTo(DictionarySettingsView.messageAnchor, anchor: .center)
                 }
             }
         }
-    }
-
-    private func historyButton(_ title: String, symbol: String, id: String, enabled: Bool,
-                               action: @escaping () -> Void) -> some View {
-        Button {
-            searchFocused = false
-            action()
-        } label: {
-            Image(systemName: symbol)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(enabled ? Color.primary : Color.secondary.opacity(0.52))
-                .frame(width: 29, height: 27)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
-        .help(title)
-        .accessibilityLabel(title)
-        .accessibilityIdentifier("BlaaaSettings\(id)")
+        .padding(.top, 46)
     }
 
     private func select(_ destination: SettingsDestination) {
@@ -367,12 +342,14 @@ struct SettingsView: View {
     }
 
     private var dictionarySettings: some View {
-        group {
-            row(L10n.text("settings.dictionary"), caption: L10n.text("dictionary.settings.detail")) {
-                Button(L10n.text("dictionary.open")) { model.openDictionary?(.browse) }
-                    .disabled(model.busy)
-                    .accessibilityIdentifier("BlaaaUserDictionarySettings")
+        VStack(alignment: .leading, spacing: 14) {
+            Text(L10n.text("dictionary.settings.detail")).foregroundStyle(.secondary)
+            group {
+                DictionarySettingsView(editor: dictionaryEditor, model: model, store: model.dictionary,
+                                       capture: model.pronunciation)
+                    .padding(14)
             }
+            Text(L10n.text("dictionary.scope")).font(.caption).foregroundStyle(.secondary)
         }
         .id(SettingsGroup.dictionary)
     }
@@ -501,5 +478,40 @@ struct SettingsView: View {
             }
         }
         return text
+    }
+}
+
+struct SettingsHistoryButtons: View {
+    @ObservedObject var navigation: SettingsNavigation
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    private var ink: Color { colorScheme == .dark ? Color(white: 0.94) : Color(white: 0.15) }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            button("navigation.back", symbol: "chevron.left", id: "Back",
+                   enabled: navigation.canGoBack, action: navigation.back)
+            Rectangle().fill(ink.opacity(contrast == .increased ? 0.32 : 0.16))
+                .frame(width: 1, height: 14).accessibilityHidden(true)
+            button("navigation.forward", symbol: "chevron.right", id: "Forward",
+                   enabled: navigation.canGoForward, action: navigation.forward)
+        }
+    }
+
+    private func button(_ key: String, symbol: String, id: String, enabled: Bool,
+                        action: @escaping () -> Void) -> some View {
+        let title = L10n.text(key)
+        return Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(ink.opacity(enabled ? 1 : 0.48))
+                .frame(width: 29, height: 27)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .help(title)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("BlaaaSettings\(id)")
     }
 }

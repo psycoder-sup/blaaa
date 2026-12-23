@@ -1,21 +1,36 @@
 import AppKit
+import Combine
 import SwiftUI
 
-@MainActor final class SettingsWindow {
+@MainActor final class SettingsWindow: NSObject, NSWindowDelegate, NSToolbarDelegate {
+    private static let historyItem = NSToolbarItem.Identifier("BlaaaSettingsHistory")
     let window: NSWindow
     let navigation = SettingsNavigation()
+    let dictionaryEditor = DictionaryEditor()
+    private let model: AppModel
+    private var subscriptions = Set<AnyCancellable>()
 
     init(model: AppModel, companion: CompanionControls, updates: AppUpdater? = nil, hold: @escaping (Bool) -> Void) {
+        self.model = model
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 822, height: 690),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                           backing: .buffered, defer: false)
+        super.init()
         window.title = L10n.text("settings.title")
         window.setAccessibilityIdentifier("BlaaaSettingsWindow")
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
+        window.delegate = self
+        let toolbar = NSToolbar(identifier: "BlaaaSettingsToolbar")
+        toolbar.delegate = self
+        toolbar.displayMode = .iconOnly
+        window.toolbarStyle = .unified
+        window.toolbar = toolbar
         let host = NSHostingView(rootView: SettingsView(model: model, navigation: navigation,
+                                                      dictionaryEditor: dictionaryEditor,
                                                       companion: companion, updates: updates, hold: hold))
         host.sizingOptions = []
         let content = NSView(frame: NSRect(origin: .zero, size: window.frame.size))
@@ -24,14 +39,59 @@ import SwiftUI
         content.addSubview(host)
         window.contentView = content
         window.contentMinSize = NSSize(width: 640, height: 450)
-        window.center()
+
+        navigation.$destination.combineLatest(navigation.$query)
+            .map { $0.section == .dictionary && !SettingsNavigation.isSearching($1) }
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak model] visible in
+                if !visible { model?.pronunciation.cancel() }
+            }
+            .store(in: &subscriptions)
+        model.$finalTranscript
+            .sink { [weak dictionaryEditor] transcript in
+                guard let id = dictionaryEditor?.draft?.transcriptID, id != transcript?.id else { return }
+                dictionaryEditor?.draft?.pendingAlias = ""
+            }
+            .store(in: &subscriptions)
     }
 
-    func present(_ section: SettingsSection? = nil) {
+    var isDictionaryKey: Bool {
+        window.isKeyWindow && navigation.showsDictionary
+    }
+
+    func navigate(to section: SettingsSection?, dictionary route: DictionaryRoute?) {
         if let section { navigation.open(.init(section: section)) }
-        if window.isMiniaturized { window.deminiaturize(nil) }
-        NSApp.activate(ignoringOtherApps: section == nil)
-        window.makeKeyAndOrderFront(nil)
+        if let route {
+            dictionaryEditor.navigate(route, entries: model.dictionary.entries, transcriptID: model.finalTranscript?.id)
+        }
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        model.pronunciation.cancel()
+        dictionaryEditor.clear()
+    }
+
+    func windowWillMiniaturize(_ notification: Notification) {
+        model.pronunciation.cancel()
+    }
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [Self.historyItem]
+    }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [Self.historyItem]
+    }
+
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
+                 willBeInsertedIntoToolbar: Bool) -> NSToolbarItem? {
+        guard identifier == Self.historyItem else { return nil }
+        let item = NSToolbarItem(itemIdentifier: identifier)
+        let view = NSHostingView(rootView: SettingsHistoryButtons(navigation: navigation))
+        view.frame.size = view.fittingSize
+        item.view = view
+        return item
     }
 }
 
@@ -128,6 +188,12 @@ struct SettingsSearchResult: Identifiable {
 
     var canGoBack: Bool { !backHistory.isEmpty }
     var canGoForward: Bool { !forwardHistory.isEmpty }
+    var isSearching: Bool { Self.isSearching(query) }
+    var showsDictionary: Bool { destination.section == .dictionary && !isSearching }
+
+    static func isSearching(_ query: String) -> Bool {
+        !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     func open(_ next: SettingsDestination) {
         query = ""

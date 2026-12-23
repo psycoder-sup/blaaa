@@ -14,6 +14,8 @@ import XCTest
         XCTAssertTrue(search("pairing code").contains { $0.destination.group == .companion })
         XCTAssertTrue(search("software update").contains { $0.destination.section == .updates })
         XCTAssertTrue(search("업데이트 자동 확인").contains { $0.destination.section == .updates })
+        XCTAssertEqual(search("user dictionary").first?.destination.section, .dictionary)
+        XCTAssertEqual(search("사용자 사전").first?.destination.section, .dictionary)
         XCTAssertTrue(search("사전에 추가").isEmpty)
         XCTAssertEqual(search("사전에 추가", transcript: true).first?.destination.group, .session)
         XCTAssertTrue(search("원문", transcript: true).isEmpty)
@@ -61,10 +63,38 @@ import XCTest
         navigation.back()
         navigation.open(.init(section: .dictionary))
         XCTAssertFalse(navigation.canGoForward)
+        XCTAssertTrue(navigation.showsDictionary)
+        navigation.query = "permission"
+        XCTAssertFalse(navigation.showsDictionary)
         navigation.back()
         navigation.back()
         XCTAssertEqual(navigation.destination.section, .dictation)
         XCTAssertFalse(navigation.canGoBack)
+    }
+
+    func testHistoryToolbarFitsBesideTrafficLightsAtMinimumWindowSize() throws {
+        _ = NSApplication.shared
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: "settings-fixture.\(UUID())"))
+        let model = AppModel(preferences: preferences, useNano: false, recordingCue: { _ in })
+        let delegate = AppDelegate(model: model, companionStore: EmptySettingsCompanionStore(), settingsPresentation: { _ in })
+        delegate.showSettings()
+        let window = try XCTUnwrap(delegate.settingsWindow?.window)
+        defer { window.close() }
+        let minimum = NSSize(width: 640, height: 450)
+        XCTAssertEqual(window.contentMinSize, minimum)
+        window.setContentSize(minimum)
+        let chrome = try XCTUnwrap(window.contentView?.superview)
+        chrome.layoutSubtreeIfNeeded()
+        let history = try XCTUnwrap(window.toolbar?.items.first?.view)
+        let zoom = try XCTUnwrap(window.standardWindowButton(.zoomButton))
+        let historyFrame = history.convert(history.bounds, to: chrome)
+        let zoomFrame = zoom.convert(zoom.bounds, to: chrome)
+        XCTAssertGreaterThan(historyFrame.minX, zoomFrame.maxX)
+        XCTAssertLessThan(historyFrame.maxX, minimum.width * 0.29)
+        XCTAssertEqual(historyFrame.midY, zoomFrame.midY, accuracy: 1)
+        XCTAssertGreaterThan(chrome.bounds.maxY - historyFrame.maxY, 10)
+        XCTAssertGreaterThan(historyFrame.minY, window.contentLayoutRect.maxY)
+        XCTAssertFalse(window.isVisible)
     }
 
     func testExistingPreferenceKeysAreLoadedAndWrittenInIsolatedDomain() throws {
