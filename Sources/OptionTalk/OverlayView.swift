@@ -58,12 +58,10 @@ struct OverlayView: View {
         panelContent.overlay {
             if !showsClipboardNotice, let layout = compactLayout {
                 let activeMeter = model.recording && !reduceMotion ? voiceMeter : nil
-                let activeSignal = model.showsLivePreview && layout.signalTarget != nil ? signal : nil
+                let activeSignal = model.showsLivePreview && layout.showsSignal ? signal : nil
                 VoiceMeterCanvas(meter: activeMeter, stream: activeSignal,
                                  origin: CGPoint(x: layout.chip.midX - layout.frame.minX,
                                                  y: layout.frame.maxY - layout.chip.midY),
-                                 target: layout.signalTarget.map(layout.relativeToChip),
-                                 scroll: preview.transcript.scroll,
                                  panelRect: layout.preview.map { CGRect(x: $0.minX - layout.frame.minX,
                                      y: layout.frame.maxY - $0.maxY, width: $0.width, height: $0.height) })
                     .allowsHitTesting(false)

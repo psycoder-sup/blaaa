@@ -9,9 +9,9 @@ final class OverlayPanel: NSPanel {
         let chip: CGRect
         let preview: CGRect?
         let frame: CGRect
-        let signalTarget: CGPoint?
+        let showsSignal: Bool
 
-        init(placement: CompactPanelLayout, content transcript: OverlayPreview, previewSize: CGSize?, showsSignal: Bool) {
+        init(placement: CompactPanelLayout, previewSize: CGSize?, showsSignal: Bool) {
             let chip = placement.chip
             self.chip = chip
             let space = placement.preview
@@ -21,17 +21,9 @@ final class OverlayPanel: NSPanel {
                     return CGRect(x: chip.midX - width / 2, y: space.minY, width: width, height: size.height)
                 }
             }
-            if showsSignal, let preview, let point = transcript.insertionPoint {
-                signalTarget = CGPoint(x: preview.minX + point.x, y: preview.maxY - point.y)
-            } else {
-                signalTarget = nil
-            }
+            self.showsSignal = showsSignal && preview.map { $0.minY >= chip.maxY } == true
             let padding = CompactPanelLayout.effectPadding
             frame = chip.union(preview ?? chip).insetBy(dx: -padding, dy: -padding)
-        }
-
-        func relativeToChip(_ point: CGPoint) -> CGPoint {
-            CGPoint(x: point.x - chip.midX, y: chip.midY - point.y)
         }
     }
 
@@ -153,9 +145,9 @@ final class OverlayPanel: NSPanel {
         } else {
             previewSize = model.showsLivePreview ? preview.size : nil
         }
-        let compact = Layout(placement: reserved, content: preview, previewSize: previewSize,
+        let compact = Layout(placement: reserved, previewSize: previewSize,
                              showsSignal: animatesListening && model.showsLivePreview)
-        if compact.signalTarget != nil {
+        if compact.showsSignal {
             if signal == nil { signal = VoiceParticleStream() }
         } else {
             signal = nil

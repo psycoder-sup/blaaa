@@ -18,7 +18,8 @@ import SwiftUI
 
     struct Reading {
         let levels: [CGFloat]
-        let energy: CGFloat
+        let activity: [CGFloat]
+        let voiced: Bool
     }
 
     private struct Envelope {
@@ -55,8 +56,9 @@ import SwiftUI
 
     func reading(at time: TimeInterval) -> Reading {
         let volume = loudness.value(at: time)
-        let levels = lanes.map { min(1, $0.value(at: time) * 0.83 + volume * 0.17) }
-        return Reading(levels: levels, energy: voiced ? volume : 0)
+        let activity = lanes.map { $0.value(at: time) }
+        let levels = activity.map { min(1, $0 * 0.83 + volume * 0.17) }
+        return Reading(levels: levels, activity: activity, voiced: voiced)
     }
 
     private static func response(_ level: CGFloat) -> CGFloat {
@@ -69,11 +71,7 @@ import SwiftUI
     struct Particle {
         let tip: CGPoint
         let center: CGPoint
-        let trailStart: CGPoint
-        let trailControl: CGPoint
         let diameter: CGFloat
-        let opacity: Double
-        let inside: Bool
     }
 
     struct Frame {
@@ -83,109 +81,91 @@ import SwiftUI
 
     private struct Flight {
         let start: TimeInterval
-        let duration: TimeInterval
+        let lane: Int
         let tip: CGPoint
-        let entryX: CGFloat
         let radius: CGFloat
     }
 
-    private static let crossing = 0.15
-    private static let capacity = 24
+    private struct Lane {
+        var credit: Double = 0
+        var threshold: Double?
+    }
+
+    static let riseDuration = 0.392
+    static let absorptionDuration = 0.248
+    private static let wettingDuration = 0.052
+    private static let lifetime = riseDuration + absorptionDuration
     private var flights: [Flight] = []
+    private var lanes = Array(repeating: Lane(), count: VoiceMeter.bars.count)
     private var lastTick: TimeInterval?
-    private var credit: Double = 0
-    private var spoke = false
-    private var previousLane: Int?
     private var randomState: UInt64
 
     init(seed: UInt64 = UInt64.random(in: UInt64.min...UInt64.max)) {
         randomState = seed
-        flights.reserveCapacity(Self.capacity)
+        flights.reserveCapacity(35)
     }
 
-    func frame(at time: TimeInterval, reading: VoiceMeter.Reading, edge: CGFloat, target: CGPoint) -> Frame {
+    func frame(at time: TimeInterval, reading: VoiceMeter.Reading, edge: CGFloat) -> Frame {
         if lastTick.map({ time > $0 }) ?? true {
             let elapsed = lastTick.map { min(time - $0, 0.05) } ?? 0
             lastTick = time
-            flights.removeAll { time >= $0.start + $0.duration + Self.crossing }
-            emit(at: time, elapsed: elapsed, reading: reading, targetX: target.x)
+            flights.removeAll { time >= $0.start + Self.lifetime }
+            emit(at: time, elapsed: elapsed, reading: reading)
         }
 
         var frame = Frame()
+        var largestContacts = [Int: Pendant](minimumCapacity: lanes.count)
         for flight in flights {
             let age = time - flight.start
             guard age >= 0 else { continue }
-            if age < flight.duration {
-                let progress = age / flight.duration
-                let end = CGPoint(x: flight.entryX, y: edge + PanelContour.strokeWidth / 2 + flight.radius)
-                let launch = CGPoint(x: flight.tip.x, y: flight.tip.y - flight.radius)
-                let control = CGPoint(x: launch.x, y: (launch.y + end.y) / 2)
-                let first = mix(launch, control, progress)
-                let second = mix(control, end, progress)
-                frame.particles.append(Particle(tip: flight.tip, center: mix(first, second, progress),
-                                                trailStart: flight.tip, trailControl: first,
-                                                diameter: flight.radius * 2, opacity: 0.92, inside: false))
+            if age < Self.riseDuration {
+                let launchY = flight.tip.y - flight.radius
+                let contactY = edge + PanelContour.strokeWidth / 2 + flight.radius
+                let y = launchY + (contactY - launchY) * age / Self.riseDuration
+                frame.particles.append(Particle(tip: flight.tip, center: CGPoint(x: flight.tip.x, y: y),
+                                                diameter: flight.radius * 2))
                 continue
             }
-            let fraction = (age - flight.duration) / Self.crossing
+            let fraction = (age - Self.riseDuration) / Self.absorptionDuration
             guard fraction < 1 else { continue }
-            let edgePoint = CGPoint(x: flight.entryX, y: edge + PanelContour.strokeWidth / 2)
-            let glyph = CGPoint(x: target.x, y: min(target.y, edge - 2))
-            let midpoint = CGPoint(x: edgePoint.x + (glyph.x - edgePoint.x) * 0.65, y: edge - 5)
-            let first = mix(edgePoint, midpoint, fraction)
-            let second = mix(midpoint, glyph, fraction)
-            frame.particles.append(Particle(tip: flight.tip, center: mix(first, second, fraction),
-                                            trailStart: edgePoint, trailControl: first,
-                                            diameter: flight.radius * 1.45 * (1 - 0.5 * fraction),
-                                            opacity: 0.72 * (1 - fraction), inside: true))
-            let wet = min(1, (age - flight.duration) / 0.045)
+            let absorbed = fraction * fraction * (3 - 2 * fraction)
+            let wet = min(1, (age - Self.riseDuration) / Self.wettingDuration)
             let wetted = wet * wet * (3 - 2 * wet)
-            let radius = flight.radius * 0.82 * (1 - fraction * fraction * (3 - 2 * fraction))
-            let angle = 0.88 * wetted
+            let radius = flight.radius * (1 - absorbed)
+            let angle = 0.88 * wetted + 0.11 * absorbed
             let shoulder = radius * (sin(angle) + 1.42 * wetted)
-            if !frame.pendants.contains(where: { abs($0.x - flight.entryX) < $0.shoulder + shoulder + 0.5 }) {
-                frame.pendants.append(Pendant(x: flight.entryX, radius: radius, centerDepth: radius,
-                                              neckAngle: angle, shoulder: shoulder, wetted: wetted))
+            let pendant = Pendant(x: flight.tip.x, radius: radius, centerDepth: radius * (1 - 0.12 * absorbed),
+                                  neckAngle: angle, shoulder: shoulder, wetted: wetted)
+            if radius > (largestContacts[flight.lane]?.radius ?? 0) {
+                largestContacts[flight.lane] = pendant
             }
         }
-        frame.pendants.sort { $0.x > $1.x }
+        frame.pendants = largestContacts.values.sorted { $0.x > $1.x }
         return frame
     }
 
-    private func emit(at time: TimeInterval, elapsed: TimeInterval, reading: VoiceMeter.Reading, targetX: CGFloat) {
-        let energy = reading.energy
-        guard energy >= 0.07 else {
-            credit = 0
-            spoke = false
-            return
-        }
-
-        credit += elapsed * (3 + 53 * energy * energy)
-        if !spoke { credit = max(credit, 1 + energy) }
-        spoke = true
-        let count = min(Int(credit), Self.capacity - flights.count)
-        credit.formTruncatingRemainder(dividingBy: 1)
-        guard count > 0 else { return }
-
-        let levels = reading.levels
-        for _ in 0..<count {
-            let weights = levels.indices.map { index in
-                let neighbor = max(levels[max(0, index - 1)], levels[min(levels.count - 1, index + 1)])
-                let activity = 0.72 * levels[index] + 0.28 * neighbor
-                return activity * activity * (previousLane == index ? 0.08 : 1)
+    private func emit(at time: TimeInterval, elapsed: TimeInterval, reading: VoiceMeter.Reading) {
+        for index in lanes.indices {
+            let activity = reading.activity[index]
+            guard reading.voiced, activity > 0.035 else {
+                lanes[index] = Lane()
+                continue
             }
-            var draw = nextUnit() * weights.reduce(0, +)
-            let lane = weights.firstIndex { weight in
-                draw -= weight
-                return draw < 0
-            } ?? levels.index(before: levels.endIndex)
-            previousLane = lane
-            let bar = VoiceMeter.bars[lane]
-            let radius = 0.89 + 1.13 * energy + 0.28 * levels[lane] + 0.18 * nextUnit()
-            let tip = CGPoint(x: bar.x, y: -bar.height(at: levels[lane]) / 2)
-            let entryX = bar.x * 0.84 + min(17, max(-17, targetX * 0.23)) * 0.32 + (nextUnit() - 0.5) * 7
-            flights.append(Flight(start: time, duration: 0.21 + 0.09 * nextUnit(),
-                                  tip: tip, entryX: entryX, radius: radius))
+            var lane = lanes[index]
+            let threshold = lane.threshold ?? (0.82 + 0.36 * nextUnit())
+            if lane.threshold == nil {
+                lane.credit = 0.40 + 0.48 * activity
+            }
+            lane.threshold = threshold
+            lane.credit += elapsed * (0.45 + 6.9 * activity * activity)
+            if lane.credit >= threshold {
+                lane.credit -= threshold
+                lane.threshold = 0.82 + 0.36 * nextUnit()
+                let bar = VoiceMeter.bars[index]
+                let tip = CGPoint(x: bar.x, y: -bar.height(at: reading.levels[index]) / 2)
+                flights.append(Flight(start: time, lane: index, tip: tip, radius: 1.05 + 0.91 * activity))
+            }
+            lanes[index] = lane
         }
     }
 
@@ -193,18 +173,12 @@ import SwiftUI
         randomState = randomState &* 6364136223846793005 &+ 1442695040888963407
         return Double(randomState >> 40) / 16_777_216
     }
-
-    private func mix(_ from: CGPoint, _ to: CGPoint, _ fraction: CGFloat) -> CGPoint {
-        CGPoint(x: from.x + (to.x - from.x) * fraction, y: from.y + (to.y - from.y) * fraction)
-    }
 }
 
 struct VoiceMeterCanvas: View {
     let meter: VoiceMeter?
     let stream: VoiceParticleStream?
     let origin: CGPoint
-    let target: CGPoint?
-    let scroll: RollingPreview.Scroll?
     let panelRect: CGRect?
 
     var body: some View {
@@ -212,17 +186,16 @@ struct VoiceMeterCanvas: View {
             TimelineView(.animation(minimumInterval: 1.0 / 30)) { tick in
                 let time = ProcessInfo.processInfo.systemUptime + tick.date.timeIntervalSinceNow
                 let reading = meter.reading(at: time)
-                drawing(levels: reading.levels, frame: particles(at: time, date: tick.date, reading: reading))
+                drawing(levels: reading.levels, frame: particles(at: time, reading: reading))
             }
         } else {
             drawing(levels: Array(repeating: 0, count: VoiceMeter.bars.count), frame: .init())
         }
     }
 
-    private func particles(at time: TimeInterval, date: Date, reading: VoiceMeter.Reading) -> VoiceParticleStream.Frame {
-        guard let stream, let target, let panelRect else { return .init() }
-        let glyph = CGPoint(x: target.x, y: target.y + (scroll?.offset(at: date) ?? 0))
-        return stream.frame(at: time, reading: reading, edge: panelRect.maxY - origin.y, target: glyph)
+    private func particles(at time: TimeInterval, reading: VoiceMeter.Reading) -> VoiceParticleStream.Frame {
+        guard let stream, let panelRect else { return .init() }
+        return stream.frame(at: time, reading: reading, edge: panelRect.maxY - origin.y)
     }
 
     private func drawing(levels: [CGFloat], frame: VoiceParticleStream.Frame) -> some View {
@@ -242,22 +215,16 @@ struct VoiceMeterCanvas: View {
             outside.addPath(outline)
             var below = context
             below.clip(to: outside, style: FillStyle(eoFill: true))
-            var inside = context
-            inside.clip(to: outline)
-            func absolute(_ point: CGPoint) -> CGPoint {
-                CGPoint(x: origin.x + point.x, y: origin.y + point.y)
-            }
             for bead in frame.particles {
-                let layer = bead.inside ? inside : below
-                let center = absolute(bead.center)
+                let center = CGPoint(x: origin.x + bead.center.x, y: origin.y + bead.center.y)
                 let r = bead.diameter / 2
                 var trail = Path()
-                trail.move(to: absolute(bead.trailStart))
-                trail.addQuadCurve(to: center, control: absolute(bead.trailControl))
-                layer.stroke(trail, with: .color(.white.opacity(bead.opacity * 0.27)),
+                trail.move(to: CGPoint(x: center.x, y: origin.y + bead.tip.y))
+                trail.addLine(to: center)
+                below.stroke(trail, with: .color(.white.opacity(0.20)),
                              style: StrokeStyle(lineWidth: r * 0.62, lineCap: .round))
                 let oval = CGRect(x: center.x - r, y: center.y - r, width: 2 * r, height: 2 * r)
-                layer.fill(Path(ellipseIn: oval), with: .color(.white.opacity(bead.opacity)))
+                below.fill(Path(ellipseIn: oval), with: .color(.white.opacity(0.92)))
             }
 
             let pendants = frame.pendants
