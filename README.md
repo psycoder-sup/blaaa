@@ -20,7 +20,7 @@
 
 앱 아이콘을 수정할 때는 `Resources/Blaaa.svg`를 편집하고, 테두리 없이 정사각형 전체를 채운 1024 × 1024 PNG를 `Resources/Blaaa.png`로 내보내세요. `./scripts/generate-app-icon.sh`를 실행하면 이 PNG로부터 번들에 넣을 `Resources/Blaaa.icns`가 생성됩니다.
 
-웹사이트용 Mac ZIP은 [Mac 배포 절차](docs/mac-distribution.md)를 따릅니다.
+웹사이트용 Mac DMG는 [Mac 배포 절차](docs/mac-distribution.md)를 따릅니다.
 
 ## 처음 사용
 

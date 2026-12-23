@@ -10,8 +10,8 @@ fail() {
 mode="${1:-}"
 case "$mode" in
     candidate|prepare) (( $# == 2 )) || fail "Usage: $0 $mode OUTPUT_DIRECTORY" ;;
-    finalize) (( $# == 3 )) || fail "Usage: $0 finalize OUTPUT_DIRECTORY NOTARY_INPUT_ZIP" ;;
-    *) fail "Usage: $0 {candidate|prepare} OUTPUT_DIRECTORY | finalize OUTPUT_DIRECTORY NOTARY_INPUT_ZIP" ;;
+    finalize) (( $# == 3 )) || fail "Usage: $0 finalize OUTPUT_DIRECTORY NOTARY_INPUT_DMG" ;;
+    *) fail "Usage: $0 {candidate|prepare} OUTPUT_DIRECTORY | finalize OUTPUT_DIRECTORY NOTARY_INPUT_DMG" ;;
 esac
 output="${2:A}"
 [[ -d "$output" ]] || fail "Choose an existing output directory."
@@ -27,7 +27,14 @@ if [[ "$mode" == prepare ]]; then
 fi
 
 work="$(mktemp -d "$output/.blaaa-release.XXXXXXXX")"
-trap 'rm -rf -- "$work"' EXIT ZERR
+mountpoint=""
+cleanup() {
+    if [[ -n "$mountpoint" && "$(stat -f %d "$mountpoint")" != "$(stat -f %d "$work")" ]]; then
+        hdiutil detach "$mountpoint" || return 1
+    fi
+    rm -rf -- "$work"
+}
+trap cleanup EXIT ZERR
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -66,22 +73,37 @@ verify_app() {
     fi
 }
 
-unpack_app() {
-    local archive="$1" directory="$2"
-    mkdir "$directory"
-    ditto -x -k "$archive" "$directory"
-    local -a files=("$directory"/*(DN))
-    [[ "${#files}" == 1 && -d "$directory/Blaaa.app" && ! -L "$directory/Blaaa.app" ]] ||
-        fail "Expected a ZIP containing only Blaaa.app."
+verify_image() {
+    local image="$1"
+    hdiutil verify "$image"
+    [[ "$(hdiutil imageinfo -plist "$image" | plutil -extract Format raw -)" == UDZO ]]
+    if [[ "$mode" != candidate ]]; then
+        codesign --verify --strict --test-requirement "=${developer_id}" "$image"
+    fi
+    mkdir "$work/mounted"
+    mountpoint="$work/mounted"
+    hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mountpoint" "$image"
+    local -a visible=("$mountpoint"/*(N))
+    [[ "${#visible}" == 2 && -d "$mountpoint/Blaaa.app" && ! -L "$mountpoint/Blaaa.app" ]]
+    [[ -L "$mountpoint/Applications" && "$(readlink "$mountpoint/Applications")" == /Applications ]]
+    [[ -f "$mountpoint/.DS_Store" && -f "$mountpoint/.background.tiff" ]]
+    mkdir "$work/install"
+    ditto "$mountpoint/Blaaa.app" "$work/install/Blaaa.app"
+    hdiutil detach "$mountpoint"
+    mountpoint=""
+    verify_app "$work/install/Blaaa.app"
 }
 
 suffix=""
 if [[ "$mode" == finalize ]]; then
-    unpack_app "${3:A}" "$work/input"
-    app="$work/input/Blaaa.app"
-    verify_app "$app"
-    xcrun stapler staple "$app"
+    image="$work/Blaaa.dmg"
+    cp "${3:A}" "$image"
+    codesign --verify --strict --test-requirement "=${developer_id}" "$image"
+    xcrun stapler staple "$image"
+    xcrun stapler validate "$image"
+    spctl --assess --type open --context context:primary-signature "$image"
 else
+    python3 -c 'import dmgbuild' 2>/dev/null || fail "Install the pinned DMG build dependencies in docs/mac-distribution.md."
     revision="$(git rev-parse HEAD)"
     mkdir "$work/source"
     git archive "$revision" | tar -xf - -C "$work/source"
@@ -109,21 +131,20 @@ else
     codesign --force "${signing[@]}" --options runtime \
         --entitlements "$work/source/Resources/Release.entitlements" "$app"
     verify_app "$app"
+    image="$work/Blaaa.dmg"
+    mkdir "$work/dmg-tmp"
+    TMPDIR="$work/dmg-tmp" python3 -m dmgbuild -s "$work/source/scripts/mac-dmg.py" \
+        -D "app=$app" -D "background=$work/source/Resources/InstallerBackground.png" Blaaa "$image"
+    if [[ "$mode" == prepare ]]; then
+        codesign --sign "$identity" --timestamp --identifier dev.psycoder.blaaa.dmg "$image"
+    fi
     print -r -- "Source commit $revision"
 fi
 
-filename="Blaaa-$version-$build-macos-arm64$suffix.zip"
-ditto -c -k --norsrc --noextattr --noacl --keepParent "$app" "$work/$filename"
-unpack_app "$work/$filename" "$work/extracted"
-app="$work/extracted/Blaaa.app"
-verify_app "$app"
-if [[ "$mode" == finalize ]]; then
-    xcrun stapler validate "$app"
-    syspolicy_check distribution "$app"
-fi
-
+verify_image "$image"
+filename="Blaaa-$version-$build-macos-arm64$suffix.dmg"
 [[ ! -e "$output/$filename" && ! -L "$output/$filename" ]] ||
-    fail "The output ZIP already exists. Choose a different output directory."
-ln -h "$work/$filename" "$output/$filename"
+    fail "The output DMG already exists. Choose a different output directory."
+ln -h "$image" "$output/$filename"
 print -r -- "macOS $minimum or later · arm64 · Blaaa $version ($build)"
 (cd "$output" && shasum -a 256 "$filename")
