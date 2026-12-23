@@ -32,6 +32,8 @@ macOS 27의 깨끗한 VM이나 별도 테스트 Mac에서 최종 DMG를 브라�
 
 ## 설치와 권한
 
+**English** Open the DMG and drag Blaaa to Applications. Eject the disk image, then open Blaaa from Applications.
+
 1. DMG를 엽니다. Finder 창에서 왼쪽 **Blaaa** 아이콘을 오른쪽 **응용 프로그램** 폴더로 드래그합니다. 복사가 끝나면 디스크 이미지를 추출하고 응용 프로그램 폴더에서 Blaaa를 실행합니다.
 2. 메뉴 막대의 Blaaa 아이콘에서 **패널 보기**를 엽니다. 마이크 접근, 기기 제어 및 데이터 접근 또는 손쉬운 사용, 입력 모니터링을 허용합니다. 권한 변경 후 **키 감시 다시 연결**을 누르거나 앱을 재실행합니다.
 3. **모델 준비**에서 한국어 또는 영어 Apple 온디바이스 모델을 받습니다. 최초 다운로드는 인터넷이 필요합니다. 설치한 언어의 인식은 Mac에서 처리합니다.
@@ -42,6 +44,12 @@ FluidAudio의 Cohere Nano 경로에는 별도 Core ML 모델이 필요합니다.
 ```sh
 /bin/zsh /Applications/Blaaa.app/Contents/Resources/setup-nano-model.sh
 ```
+
+## 앱 언어 리소스
+
+영어와 한국어 문자열 테이블은 `Resources/en.lproj`와 `Resources/ko.lproj`에 커밋합니다. 각 폴더의 `InfoPlist.strings`, `Localizable.strings` 등 `.strings` 및 `.stringsdict` 파일은 앱 서명 전에 `Blaaa.app/Contents/Resources` 아래의 같은 언어 폴더로 복사합니다. 앱에서 `Bundle.main`을 기준으로 문자열을 찾습니다. `InfoPlist.strings`에 `CFBundleDisplayName`과 `CFBundleName`을 함께 번역하고, 개발 언어는 `Resources/Info.plist`의 `CFBundleDevelopmentRegion`에 지정합니다. [Apple 번들 리소스](https://developer.apple.com/library/archive/documentation/CoreFoundation/Conceptual/CFBundles/BundleTypes/BundleTypes.html), [Finder 표시 이름](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPFileSystem/Articles/DisplayNames.html)
+
+SwiftPM의 `Bundle.module` 방식은 별도 리소스 번들과 조회 경로 통합이 필요합니다. 현재 패키징 경로는 앱의 언어 폴더를 직접 복사합니다. 최종 후보의 소스 커밋에 언어 리소스가 있을 때만 DMG에 포함됩니다. [SwiftPM 리소스 번들](https://developer.apple.com/documentation/xcode/bundling-resources-with-a-swift-package)
 
 ## psycoder.dev 다운로드
 

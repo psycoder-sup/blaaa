@@ -8,6 +8,7 @@ fail() {
 }
 
 mode="${1:-}"
+locales=(en ko)
 case "$mode" in
     candidate|prepare) (( $# == 2 )) || fail "Usage: $0 $mode OUTPUT_DIRECTORY" ;;
     finalize) (( $# == 3 )) || fail "Usage: $0 finalize OUTPUT_DIRECTORY NOTARY_INPUT_DMG" ;;
@@ -42,7 +43,7 @@ trap 'exit 143' TERM
 app="$work/Blaaa.app"
 verify_app() {
     local bundle="$1" plist="$1/Contents/Info.plist" executable="$1/Contents/MacOS/OptionTalk"
-    local signature relative
+    local signature relative locale table
     local -a expected
     expected=(
         Contents Contents/Info.plist Contents/MacOS Contents/MacOS/OptionTalk
@@ -51,6 +52,17 @@ verify_app() {
         Contents/_CodeSignature Contents/_CodeSignature/CodeResources
     )
     [[ ! -e "$bundle/Contents/CodeResources" ]] || expected+=(Contents/CodeResources)
+    for locale in "${locales[@]}"; do
+        relative="Contents/Resources/$locale.lproj"
+        if [[ -d "$bundle/$relative" ]]; then
+            expected+=("$relative")
+            for table in "$bundle/$relative/"*.(strings|stringsdict)(N); do
+                [[ -f "$table" ]] || fail "Expected a localized strings table."
+                plutil -lint "$table"
+                expected+=("$relative/${table:t}")
+            done
+        fi
+    done
     for relative in "$bundle"/**/*(DN); do
         [[ ! -L "$relative" ]] || fail "Unexpected symbolic link in the app bundle."
     done
@@ -116,12 +128,20 @@ else
         --triple arm64-apple-macosx -c release -debug-info-format none --product OptionTalk
     bin="$(swift build --package-path "$work/source" --scratch-path "$work/swift" \
         --triple arm64-apple-macosx -c release --show-bin-path)"
+    [[ ! -e "$bin/OptionTalk_OptionTalk.bundle" ]] ||
+        fail "OptionTalk uses a SwiftPM resource bundle. Integrate its bundle lookup before packaging."
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
     cp "$bin/OptionTalk" "$app/Contents/MacOS/"
     cp "$work/source/Resources/Info.plist" "$app/Contents/"
     cp "$work/source/Resources/Blaaa.icns" "$work/source/scripts/setup-nano-model.sh" \
         "$work/source/scripts/nano-model.sha256" "$app/Contents/Resources/"
     cp "$work/swift/checkouts/FluidAudio/LICENSE" "$app/Contents/Resources/FluidAudio-LICENSE.txt"
+    for locale in "${locales[@]}"; do
+        localized="$work/source/Resources/$locale.lproj"
+        if [[ -d "$localized" ]]; then
+            cp -R "$localized" "$app/Contents/Resources/"
+        fi
+    done
     signing=(--sign - --timestamp=none)
     suffix=-local-test
     if [[ "$mode" == prepare ]]; then
