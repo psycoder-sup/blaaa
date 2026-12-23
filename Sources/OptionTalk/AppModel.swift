@@ -43,6 +43,7 @@ import OptionTalkCore
     }
     @Published private var runningAudioFixture = false
     @Published private(set) var inputLevel = 0
+    @Published private(set) var inputBands = BandSnapshot.zero
     @Published var error = false
     @Published var expanded = false
     @Published var locale = UserDefaults.standard.string(forKey: "locale") ?? "ko-KR" {
@@ -212,6 +213,8 @@ import OptionTalkCore
     }
 
     func refreshInputLevel() {
+        let bands = recording ? speech?.inputBands ?? .zero : .zero
+        if inputBands != bands { inputBands = bands }
         let level = recording ? speech?.inputLevel ?? 0 : 0
         if inputLevel != level { inputLevel = level }
     }
@@ -505,6 +508,7 @@ import OptionTalkCore
     private func stopMeter() {
         meterTimer?.invalidate(); meterTimer = nil
         if inputLevel != 0 { inputLevel = 0 }
+        inputBands = .zero
     }
     private func cancelResources() {
         work?.cancel(); work = nil; timeout?.cancel(); timeout = nil
