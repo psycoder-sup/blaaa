@@ -20,6 +20,8 @@
 
 앱 아이콘을 수정할 때는 `Resources/Blaaa.svg`를 편집하고, 테두리 없이 정사각형 전체를 채운 1024 × 1024 PNG를 `Resources/Blaaa.png`로 내보내세요. `./scripts/generate-app-icon.sh`를 실행하면 이 PNG로부터 번들에 넣을 `Resources/Blaaa.icns`가 생성됩니다.
 
+웹사이트용 Mac ZIP은 [Mac 배포 절차](docs/mac-distribution.md)를 따릅니다.
+
 ## 처음 사용
 
 1. 메뉴 막대의 Blaaa 아이콘에서 **패널 보기**를 선택합니다. 패널 설정에서 **마이크**, **Device Control and Data Access** (일부 macOS 버전에서는 Accessibility), **입력 모니터링**을 허용합니다. 거부한 마이크 권한은 시스템 설정 → 개인정보 보호 및 보안 → 마이크에서 변경하세요.
