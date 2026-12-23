@@ -25,6 +25,16 @@ import SwiftUI
     }
 
     private var ramps: [Ramp]
+    private var lanes: [VoiceMeter] = []
+
+    func record(bands: BandSnapshot, at time: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        if lanes.isEmpty { lanes = bands.levels.map { VoiceMeter(level: CGFloat($0), at: time) } }
+        for (meter, value) in zip(lanes, bands.levels) { meter.record(level: CGFloat(value), at: time) }
+    }
+
+    func levels(at time: TimeInterval) -> [CGFloat] {
+        lanes.isEmpty ? Array(repeating: level(at: time), count: 7) : lanes.map { $0.level(at: time) }
+    }
 
     init(level: CGFloat, at time: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         ramps = [Ramp(start: time, from: level, to: level)]
@@ -52,59 +62,53 @@ import SwiftUI
         let opacity: Double
     }
 
-    private struct Aim {
-        let from: CGPoint
-        let to: CGPoint
-        let start: TimeInterval
-        let duration: TimeInterval
-        let fadesAtTurn: Bool
-
-        func at(_ time: TimeInterval) -> (point: CGPoint, opacity: Double) {
-            let progress = min(1, max(0, (time - start) / duration))
-            let fraction = progress * progress * (3 - 2 * progress)
-            let point = CGPoint(x: from.x + (to.x - from.x) * fraction,
-                                y: from.y + (to.y - from.y) * fraction)
-            let opacity = fadesAtTurn ? 1 - 0.9 * sin(.pi * progress) : 1
-            return (point, opacity)
-        }
-    }
-
     static let lifetime = 0.64
     private var start: TimeInterval?
-    private var aim: Aim?
+    private var target: CGPoint?
 
     func aim(at target: CGPoint, time: TimeInterval = ProcessInfo.processInfo.systemUptime) {
-        guard aim?.to != target else { return }
-        let previous = start == nil ? target : aim?.at(time).point ?? target
-        let distance = hypot(target.x - previous.x, target.y - previous.y)
-        aim = Aim(from: previous, to: target, start: time,
-                  duration: min(0.18, 0.06 + distance / 650), fadesAtTurn: distance > 40)
+        self.target = target
+    }
+
+    func pendants(at time: TimeInterval, meter: VoiceMeter) -> [Pendant] {
+        guard let start else { return [] }
+        return VoiceMeter.bars.enumerated().compactMap { lane, bar in
+            let elapsed = time - start - Double(lane) * Self.lifetime / 7
+            guard elapsed >= 0 else { return nil }
+            let age = elapsed.truncatingRemainder(dividingBy: Self.lifetime)
+            guard (meter.levels(at: time - age).max() ?? 0) > 0.01 else { return nil }
+            guard age >= 0.392 else { return nil }
+            let fraction = min(1, (age - 0.392) / 0.248)
+            let absorbed = fraction * fraction * (3 - 2 * fraction)
+            let wet = min(1, (age - 0.392) / 0.052)
+            let wetted = wet * wet * (3 - 2 * wet)
+            let radius = (1.18 + 0.47 * meter.levels(at: time - age)[lane]) * (1 - absorbed)
+            let angle = 0.88 * wetted + 0.11 * absorbed
+            return Pendant(lane: lane, x: bar.x, radius: radius,
+                           centerDepth: radius * (1 - 0.12 * absorbed), neckAngle: angle,
+                           shoulder: radius * (sin(angle) + 1.42 * wetted), wetted: wetted)
+        }
     }
 
     func particles(at time: TimeInterval, meter: VoiceMeter) -> [Particle] {
-        guard let aim else { return [] }
-        let firstFrame = start ?? time
-        if start == nil { start = firstFrame }
-        let (target, turnOpacity) = aim.at(time)
-        let stagger = Self.lifetime / Double(VoiceMeter.bars.count)
-        return VoiceMeter.bars.enumerated().compactMap { index, bar in
-            let laneStart = firstFrame + Double(index) * stagger
-            let elapsed = time - laneStart
+        guard let target else { return [] }
+        let first = start ?? time
+        if start == nil { start = first }
+        return VoiceMeter.bars.enumerated().compactMap { lane, bar in
+            let elapsed = time - first - Double(lane) * Self.lifetime / 7
             guard elapsed >= 0 else { return nil }
-            let flight = elapsed.truncatingRemainder(dividingBy: Self.lifetime)
-            let age = flight / Self.lifetime
-            let level = meter.level(at: time - flight)
-            let tip = CGPoint(x: bar.x, y: -bar.height(at: level) / 2)
-            let travel = min(1, age / 0.86)
-            let reach = travel * travel * (3 - 2 * travel)
-            let center = CGPoint(x: tip.x + (target.x - tip.x) * reach,
-                                 y: tip.y + (target.y - tip.y) * travel)
-            let edgeOpacity = min(1, age * 27, (1 - age) * 6.5)
-            let bendOpacity = 1 - (1 - turnOpacity) * age * age
-            let diameter = (1.85 + level * 1.3) * (1 - 0.30 * age)
-            return Particle(center: center, diameter: diameter, opacity: (0.62 + 0.32 * level) * edgeOpacity * bendOpacity)
+            let age = elapsed.truncatingRemainder(dividingBy: Self.lifetime)
+            guard (meter.levels(at: time - age).max() ?? 0) > 0.01 else { return nil }
+            guard age < 0.392 else { return nil }
+            let level = meter.levels(at: time - age)[lane]
+            let radius = 1.18 + 0.47 * level
+            let tip = -bar.height(at: level) / 2 - radius
+            let carried = tip + (target.y + radius - tip) * age / 0.392
+            let y = min(carried, -bar.height(at: meter.levels(at: time)[lane]) / 2 - radius)
+            return Particle(center: CGPoint(x: bar.x, y: y), diameter: radius * 2, opacity: 1)
         }
     }
+
 }
 
 struct VoiceMeterCanvas: View {
@@ -127,47 +131,35 @@ struct VoiceMeterCanvas: View {
         if let meter {
             TimelineView(.animation(minimumInterval: 1.0 / 30)) { tick in
                 let time = ProcessInfo.processInfo.systemUptime + tick.date.timeIntervalSinceNow
-                drawing(level: meter.level(at: time), particles: stream?.particles(at: time, meter: meter) ?? [],
+                drawing(levels: meter.levels(at: time), particles: stream?.particles(at: time, meter: meter) ?? [],
                         absorptionDate: stream == nil ? nil : tick.date)
             }
         } else {
-            drawing(level: 0, particles: [], absorptionDate: nil)
+            drawing(levels: Array(repeating: 0, count: 7), particles: [], absorptionDate: nil)
         }
     }
 
-    private func drawing(level: CGFloat, particles: [VoiceParticleStream.Particle], absorptionDate: Date?) -> some View {
-        let blue = colorScheme == .dark ? Color(red: 0.65, green: 0.87, blue: 1) :
-            Color(red: 0.12, green: 0.39, blue: 0.69)
+    private func drawing(levels: [CGFloat], particles: [VoiceParticleStream.Particle], absorptionDate: Date?) -> some View {
         let strength = contrast == .increased ? 0.72 : 1.0
         return Canvas { context, _ in
             var bars = Path()
-            for bar in VoiceMeter.bars {
-                let height = bar.height(at: level)
+            for (index, bar) in VoiceMeter.bars.enumerated() {
+                let height = bar.height(at: levels[index])
                 let rect = CGRect(x: origin.x + bar.x - 2, y: origin.y - height / 2, width: 4, height: height)
                 bars.addRoundedRect(in: rect, cornerSize: CGSize(width: 2, height: 2))
             }
-            context.fill(bars, with: .color(barColor))
+            context.fill(bars, with: .color(.white))
 
             func draw(at center: CGPoint, diameter: CGFloat, opacity: Double) {
                 let radius = diameter / 2
                 let rect = CGRect(x: origin.x + center.x - radius, y: origin.y + center.y - radius,
                                   width: diameter, height: diameter)
-                context.fill(Path(ellipseIn: rect), with: .color(blue.opacity(opacity * strength)))
+                context.fill(Path(ellipseIn: rect), with: .color(Color.white.opacity(opacity * strength)))
             }
             for particle in particles {
                 draw(at: particle.center, diameter: particle.diameter, opacity: particle.opacity)
             }
-            if let previewBottom, let date = absorptionDate {
-                let shift = scroll?.offset(at: date) ?? 0
-                for absorption in absorptions {
-                    let age = date.timeIntervalSince(absorption.start) / 0.14
-                    guard (0..<1).contains(age) else { continue }
-                    let y = absorption.point.y + shift + 1 + 4 * (1 - age)
-                    guard y < previewBottom else { continue }
-                    draw(at: CGPoint(x: absorption.point.x, y: y),
-                         diameter: 2.3 - age, opacity: 0.55 * sin(.pi * age))
-                }
-            }
+
         }
     }
 }

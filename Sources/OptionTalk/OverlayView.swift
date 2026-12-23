@@ -130,12 +130,18 @@ struct OverlayView: View {
     private var livePreview: some View {
         let label = RollingPreviewLines(preview: preview, animatesInk: fadeEnd != nil)
             .frame(width: preview.size?.width, height: preview.size?.height)
-        if reduceTransparency || contrast == .increased {
-            label.background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
-        } else {
-            label
-                .background(Color(nsColor: .windowBackgroundColor).opacity(0.76), in: RoundedRectangle(cornerRadius: 14))
-                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 14))
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion || !model.recording)) { tick in
+            let time = ProcessInfo.processInfo.systemUptime + tick.date.timeIntervalSinceNow
+            let pendants = model.recording && !reduceMotion ? voiceMeter.map { meter in
+                signal?.pendants(at: time, meter: meter) ?? []
+            } ?? [] : []
+            let shape = PendantPreviewShape(pendants: pendants, centerX: (preview.size?.width ?? 0) / 2)
+            if reduceTransparency || contrast == .increased {
+                label.background(Color(nsColor: .windowBackgroundColor), in: shape)
+            } else {
+                label.background(Color(nsColor: .windowBackgroundColor).opacity(0.76), in: shape)
+                    .glassEffect(.regular, in: shape)
+            }
         }
     }
 

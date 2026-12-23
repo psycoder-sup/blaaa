@@ -121,8 +121,8 @@ final class OverlayPanel: NSPanel {
                 sessionDisplay = (foregroundScreen() ?? NSScreen.screens.first)?.panelDisplayID
             }.store(in: &subscriptions)
             model.clipboardRecovered.sink { [weak self] in self?.showClipboardNotice() }.store(in: &subscriptions)
-            model.$inputLevel.removeDuplicates().sink { [weak self] level in
-                self?.voiceMeter?.record(level: AudioMeter.displayLevel(level))
+            model.$inputBands.removeDuplicates().sink { [weak self] bands in
+                self?.voiceMeter?.record(bands: bands)
             }.store(in: &subscriptions)
         }
         model.$expanded.removeDuplicates()
@@ -169,7 +169,10 @@ final class OverlayPanel: NSPanel {
         let hadSignal = signal != nil
         let animatesListening = !isSettings && model.recording && !reduceMotion && notice == nil
         if animatesListening {
-            if voiceMeter == nil { voiceMeter = VoiceMeter(level: AudioMeter.displayLevel(model.inputLevel)) }
+            if voiceMeter == nil {
+                voiceMeter = VoiceMeter(level: 0)
+                voiceMeter?.record(bands: model.inputBands)
+            }
         } else {
             voiceMeter = nil
         }
@@ -184,7 +187,8 @@ final class OverlayPanel: NSPanel {
         }
         let compact = reserved.map { Layout(placement: $0, content: preview, previewSize: previewSize,
                                              showsSignal: animatesListening && model.showsLivePreview) }
-        if let compact, let target = compact.signalTarget {
+        if let compact, compact.signalTarget != nil, let previewRect = compact.preview {
+            let target = CGPoint(x: compact.chip.midX, y: previewRect.minY)
             if signal == nil { signal = VoiceParticleStream() }
             signal?.aim(at: compact.relativeToChip(target))
         } else {
