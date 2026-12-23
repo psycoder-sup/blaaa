@@ -95,7 +95,7 @@ struct SettingsSearchResult: Identifiable {
             ("models.appleLanguage", .apple),
             ("models.prepare", .apple),
             ("permissions.microphone", .permissions),
-            ("permissions.accessibility", .permissions),
+            (L10n.accessibilityPermissionKey, .permissions),
             ("permissions.inputMonitoring", .permissions),
             ("permissions.keyMonitoring", .diagnostics),
             ("permissions.diagnostics", .diagnosticDetails),

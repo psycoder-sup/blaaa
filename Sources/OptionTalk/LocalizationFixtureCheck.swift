@@ -20,6 +20,12 @@ import BlaaaCompanionLink
         let pronunciation = korean ? "Demo%Kit, 발음 데모킷" : "Demo%Kit, pronunciations: 데모킷"
         let query = korean ? "클립보드 붙여넣기" : "clipboard paste"
         let results = SettingsSearchResult.find(query, hasTranscript: false, hasCorrections: false)
+        let deviceControl = L10n.accessibilityPermissionKey == "permissions.deviceControl"
+        let koreanPermission = deviceControl ? "기기 제어 및 데이터 접근" : "손쉬운 사용"
+        let englishPermission = deviceControl ? "Device Control and Data Access" : "Accessibility"
+        let koreanPermissionAvailable = korean && !arguments.contains("--expect-missing-permission-translation")
+        let permissionTitle = koreanPermissionAvailable ? koreanPermission : englishPermission
+        let permissionResults = SettingsSearchResult.find(permissionTitle, hasTranscript: false, hasCorrections: false)
         let usageKeys = ["NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription", "NSLocalNetworkUsageDescription"]
         let localUsage = bundle.localizedInfoDictionary ?? [:]
         let originalStatus = app.model.status
@@ -40,6 +46,10 @@ import BlaaaCompanionLink
               L10n.text("fixture.missing.key") == "fixture.missing.key",
               results.first?.destination.group == .insertion,
               results.first?.title == (korean ? "웹 입력 호환" : "Web Input Compatibility"),
+              app.model.accessibilityLabel == permissionTitle,
+              permissionResults.contains(where: { $0.title == permissionTitle && $0.destination.group == .permissions }),
+              L10n.text("permissions.microphone") == (korean ? "마이크" : "Microphone"),
+              L10n.text("permissions.inputMonitoring") == (korean ? "입력 모니터링" : "Input Monitoring"),
               SettingsSearchResult.find("absent setting", hasTranscript: false, hasCorrections: false).isEmpty,
               app.model.locale == "ko-KR",
               usageKeys.allSatisfy({ key in
@@ -50,7 +60,7 @@ import BlaaaCompanionLink
             return false
         }
 
-        print("PASS bundle=\(language ?? "none"); menu=\(settings); format=\(correctionCount); search=\(results.map(\.title)); dictation locale=\(app.model.locale)")
+        print("PASS bundle=\(language ?? "none"); menu=\(settings); permission=\(permissionTitle); format=\(correctionCount); search=\(results.map(\.title)); dictation locale=\(app.model.locale)")
         for key in usageKeys { print("\(key)=\(localUsage[key] ?? "")") }
 
         guard let index = arguments.firstIndex(of: "--localization-screenshots"),
@@ -65,6 +75,10 @@ import BlaaaCompanionLink
             try await capture(window, into: destination.appendingPathComponent("settings-\(language ?? "en").png"))
             settingsWindow.navigation.query = query
             try await capture(window, into: destination.appendingPathComponent("search-\(language ?? "en").png"))
+            settingsWindow.navigation.query = deviceControl
+                ? (koreanPermissionAvailable ? "기기 제어" : "Device Control")
+                : permissionTitle
+            try await capture(window, into: destination.appendingPathComponent("permissions-search-\(language ?? "en").png"))
             settingsWindow.navigation.open(.init(section: .permissions))
             try await capture(window, into: destination.appendingPathComponent("permissions-\(language ?? "en").png"))
             window.close()

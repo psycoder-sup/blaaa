@@ -195,11 +195,11 @@
 "navigation.forward" = "Forward";
 "permissions.accessibility" = "Accessibility";
 "permissions.accessibility.search" = "Accessibility Device Control and Data Access";
-"permissions.accessibilitySystem" = "Accessibility";
 "permissions.allow" = "Allow";
 "permissions.allowNamed" = "Allow %1$@";
 "permissions.checkNow" = "Check Permissions Now";
 "permissions.deviceControl" = "Device Control and Data Access";
+"permissions.deviceControl.search" = "Accessibility";
 "permissions.diagnostics" = "Permission Diagnostics";
 "permissions.diagnostics.search" = "check permissions test key handling no recording";
 "permissions.granted" = "Allowed";

@@ -11,7 +11,6 @@ import XCTest
         XCTAssertTrue(search("   웹   ").contains { $0.destination.group == .insertion })
         XCTAssertEqual(search("clipboard paste").first?.destination.group, .insertion)
         XCTAssertEqual(search("오른쪽 Option").first?.destination.group, .shortcut)
-        XCTAssertTrue(search("DEVICE CONTROL").contains { $0.destination.group == .permissions })
         XCTAssertTrue(search("pairing code").contains { $0.destination.group == .companion })
         XCTAssertTrue(search("사전에 추가").isEmpty)
         XCTAssertEqual(search("사전에 추가", transcript: true).first?.destination.group, .session)
@@ -19,6 +18,15 @@ import XCTest
         XCTAssertEqual(search("원문", transcript: true, corrections: true).first?.destination.group, .session)
         XCTAssertTrue(search("    ").isEmpty)
         XCTAssertTrue(search("payment account").isEmpty)
+    }
+
+    func testPermissionSearchUsesTheSameLabelAsTheSettingsPage() {
+        let model = AppModel(useNano: false)
+        for query in ["Device Control and Data Access", "기기 제어 및 데이터 접근", "Accessibility", "손쉬운 사용", "접근성"] {
+            let results = SettingsSearchResult.find(query, hasTranscript: false, hasCorrections: false)
+            XCTAssertTrue(results.contains { $0.destination.group == .permissions && $0.title == model.accessibilityLabel },
+                          "Expected the system permission row for \(query)")
+        }
     }
 
     func testSearchNavigationBackForwardAndBranching() {

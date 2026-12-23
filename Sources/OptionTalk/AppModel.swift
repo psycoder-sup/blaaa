@@ -127,11 +127,7 @@ import OptionTalkCore
         status = L10n.text("dictation.holdShortcut", shortcut.localizedLabel)
     }
     var showTestField: (() -> Void)?
-    var accessibilityLabel: String {
-        let version = ProcessInfo.processInfo.operatingSystemVersion
-        let deviceControl = PermissionState.usesDeviceControlAndDataAccess(major: version.majorVersion, minor: version.minorVersion)
-        return L10n.text(deviceControl ? "permissions.deviceControl" : "permissions.accessibilitySystem")
-    }
+    var accessibilityLabel: String { L10n.text(L10n.accessibilityPermissionKey) }
     var permissions: PermissionState { PermissionState(microphone: microphone, accessibility: accessibility, inputMonitoring: inputMonitoring) }
     var permissionDiagnostic: String {
         L10n.text("permissions.report", String(accessibility), String(microphone), String(inputMonitoring),

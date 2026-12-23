@@ -194,12 +194,12 @@
 "navigation.back" = "뒤로";
 "navigation.forward" = "앞으로";
 "permissions.accessibility" = "손쉬운 사용";
-"permissions.accessibility.search" = "접근성 권한";
-"permissions.accessibilitySystem" = "손쉬운 사용 (Accessibility)";
+"permissions.accessibility.search" = "접근성 권한 기기 제어 및 데이터 접근";
 "permissions.allow" = "허용";
 "permissions.allowNamed" = "%1$@ 허용";
 "permissions.checkNow" = "지금 권한 확인";
-"permissions.deviceControl" = "Device Control and Data Access";
+"permissions.deviceControl" = "기기 제어 및 데이터 접근";
+"permissions.deviceControl.search" = "손쉬운 사용 접근성 권한";
 "permissions.diagnostics" = "권한 진단";
 "permissions.diagnostics.search" = "권한 확인 키 처리 자체 검사 녹음 없음";
 "permissions.granted" = "허용됨";
