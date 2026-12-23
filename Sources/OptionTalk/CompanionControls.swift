@@ -51,3 +51,58 @@ struct CompanionControls: View {
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 9))
     }
 }
+
+struct CompanionSettingsRows: View {
+    @ObservedObject private var receiver: CompanionReceiver
+    let controls: CompanionControls
+    let separator: Color
+
+    init(controls: CompanionControls, separator: Color) {
+        receiver = controls.receiver
+        self.controls = controls
+        self.separator = separator
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("iPhone 수신기").fontWeight(.medium)
+                    Text(receiver.status).font(.caption).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("BlaaaCompanionStatus")
+                }
+                Spacer(minLength: 8)
+                Button(receiver.enabled ? "Turn receiver off" : "Turn receiver on", action: controls.toggle)
+                    .accessibilityIdentifier("BlaaaCompanionToggle")
+            }
+            .padding(14)
+
+            if receiver.pairingCode != nil {
+                divider
+                HStack {
+                    Text("페어링 코드").fontWeight(.medium)
+                    Spacer()
+                    Button("Show pairing code", action: controls.showCode)
+                        .accessibilityIdentifier("BlaaaCompanionShowCode")
+                }
+                .padding(14)
+            }
+            if !receiver.rememberStatus.isEmpty || receiver.canForget {
+                divider
+                HStack(spacing: 12) {
+                    Text(receiver.rememberStatus).font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    if receiver.canForget {
+                        Button("Forget Device", role: .destructive, action: controls.forget)
+                            .accessibilityIdentifier("BlaaaCompanionForget")
+                    }
+                }
+                .padding(14)
+            }
+        }
+    }
+
+    private var divider: some View {
+        Rectangle().fill(separator).frame(height: 1).padding(.horizontal, 14).accessibilityHidden(true)
+    }
+}

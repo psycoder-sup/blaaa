@@ -1,6 +1,6 @@
 # Blaaa
 
-기본 **왼쪽 Option(⌥)** 을 누른 동안 말하고 놓으면, 놓는 순간의 입력 커서에 최종 문장을 넣는 macOS 네이티브 앱입니다. 설정에서 왼쪽/오른쪽 Option을 선택할 수 있습니다. 기본 한국어, 설정에서 English 선택. SwiftUI + AppKit 비활성 플로팅 패널로 입력 앱의 포커스를 유지합니다.
+기본 **왼쪽 Option(⌥)** 을 누른 동안 말하고 놓으면, 놓는 순간의 입력 커서에 최종 문장을 넣는 macOS 네이티브 앱입니다. 설정에서 왼쪽/오른쪽 Option을 선택할 수 있습니다. 기본 한국어, 설정에서 English 선택. 받아쓰기 중에는 입력 앱의 포커스를 유지하는 SwiftUI + AppKit 표시기가 나타납니다.
 
 ## 빌드 / 실행
 
@@ -22,16 +22,16 @@
 
 ## 처음 사용
 
-1. 메뉴 막대의 Blaaa 아이콘에서 **패널 보기**를 선택합니다. 패널 설정에서 **마이크**, **Device Control and Data Access** (일부 macOS 버전에서는 Accessibility), **입력 모니터링**을 허용합니다. 거부한 마이크 권한은 시스템 설정 → 개인정보 보호 및 보안 → 마이크에서 변경하세요.
+1. 메뉴 막대의 Blaaa 아이콘에서 **설정…**을 선택합니다. Blaaa가 활성 상태일 때는 **⌘,**로 열 수 있습니다. **권한 및 진단**에서 **마이크**, **Device Control and Data Access** (일부 macOS 버전에서는 Accessibility), **입력 모니터링**을 허용합니다. 거부한 마이크 권한은 시스템 설정 → 개인정보 보호 및 보안 → 마이크에서 변경하세요.
 2. **모델 준비**를 눌러 선택 언어 모델을 설치합니다. 최초 Apple 모델 다운로드는 네트워크를 사용하지만 음성 인식은 기기 안에서만 실행합니다. 지원하지 않는 기기·언어·모델 상태는 명시적으로 표시하며 서버 서비스로 전환하지 않습니다.
 3. 권한 변경 후 **키 감시 다시 연결** 또는 앱 재실행. **전용 테스트 필드**에서 먼저 사용하세요.
-4. 선택한 Option (기본 왼쪽) 또는 패널의 녹음 버튼을 누른 채 말합니다. ‘듣고 있어요’부터 녹음되며, 누르는 동안 앱이나 커서를 옮겨도 계속 녹음합니다. 놓는 순간의 입력란과 선택 범위를 확인한 뒤 최종 처리합니다. 이후 입력 대상이 바뀌었거나 안전하게 확인할 수 없으면 패널의 **텍스트 복사**로 결과를 가져갈 수 있습니다. **Esc** 또는 패널의 **취소**로 받아쓰기를 취소합니다.
+4. 선택한 Option (기본 왼쪽) 또는 **받아쓰기**의 녹음 버튼을 누른 채 말합니다. ‘듣고 있어요’부터 녹음되며, 누르는 동안 앱이나 커서를 옮겨도 계속 녹음합니다. 놓는 순간의 입력란과 선택 범위를 확인한 뒤 최종 처리합니다. 이후 입력 대상이 바뀌었거나 안전하게 확인할 수 없으면 **받아쓰기**의 **텍스트 복사**로 결과를 가져갈 수 있습니다. **Esc** 또는 **받아쓰기**의 **취소**로 받아쓰기를 취소합니다.
 
-받아쓰기를 시작하면 일곱 점이 있는 **Blaaa 칩**이 나타나고, 처리가 끝나면 사라집니다. 칩을 클릭하거나 메뉴 막대에서 **패널 보기**를 선택하면 마지막 전사와 설정을 열 수 있습니다. **여기를 누른 채 말하기** 버튼으로도 받아쓸 수 있습니다. 칩이나 펼친 패널 아래의 손잡이를 끌면 다음 실행에도 위치가 복원됩니다. 메뉴 막대 또는 패널 설정의 **패널 위치 초기화**로 화면 아래 가운데로 돌아갈 수 있습니다. 펼친 패널에서 전체 상태와 설정을 볼 수 있고, **권한 진단**에서 실제 Option 이벤트 수신 측·횟수·시각을 확인할 수 있습니다. 로컬 단계 기록은 `build/diagnostics/events.log`에 남고 전사 내용·오디오는 기록하지 않습니다.
+받아쓰기를 시작하면 일곱 점이 있는 **Blaaa 칩**이 나타나고, 처리가 끝나면 사라집니다. 설정의 **받아쓰기**에서 상태와 마지막 전사를 확인하고 **여기를 누른 채 말하기** 버튼으로 녹음할 수 있습니다. **권한 및 진단**에서 **권한 진단**을 열면 실제 Option 이벤트 수신 측·횟수·시각을 확인할 수 있습니다. 로컬 단계 기록은 `build/diagnostics/events.log`에 남고 전사 내용·오디오는 기록하지 않습니다.
 
 Apple 인식 경로에서는 SpeechAnalyzer / SpeechTranscriber를 우선 사용하며 언어가 미지원이면 온디바이스 전용 DictationTranscriber를 사용합니다. 마이크 권한이 필요합니다.
 
-앱을 시작하거나 인식 언어를 바꾸면 선택된 언어의 설치된 모델을 미리 불러옵니다. 준비 중에는 패널에서 상태를 확인할 수 있으며, 첫 받아쓰기가 준비된 분석기를 한 번 사용합니다. 다음 받아쓰기는 새 분석기를 만들고 Apple Speech의 프로세스 수명 모델 캐시를 사용합니다.
+앱을 시작하거나 인식 언어를 바꾸면 선택된 언어의 설치된 모델을 미리 불러옵니다. 준비 상태는 설정의 **음성 모델**에서 확인할 수 있으며, 첫 받아쓰기가 준비된 분석기를 한 번 사용합니다. 다음 받아쓰기는 새 분석기를 만들고 Apple Speech의 프로세스 수명 모델 캐시를 사용합니다.
 
 ### 스위치는 켜져 있는데 권한이 없다고 표시될 때
 
@@ -42,16 +42,16 @@ Apple 인식 경로에서는 SpeechAnalyzer / SpeechTranscriber를 우선 사용
 ## 안전한 입력
 
 - 놓는 순간의 앱 PID, AX 요소·창, 텍스트 값·UTF-16 선택 범위를 보관하고 삽입 직전 다시 확인합니다. AX 알림, 앱 전환 알림, 입력 이벤트와 주기적 검사로 변경을 감시합니다. 비밀번호·Secure Input·확인 불가능한 필드는 거부합니다.
-- 기본은 AX 선택 텍스트 직접 교체입니다. AX 성공 응답 후 실제 필드 값을 읽어 반영된 것을 확인해야 완료로 표시합니다. 확인하지 못하면 자동 재시도하지 않고 패널의 텍스트를 복사하도록 안내합니다. 필드가 필요한 AX 정보를 노출하지 않으면 자동 입력할 수 없습니다. ‘어떤 앱이나’라는 사용 목적에는 이 macOS 접근성 지원 한계가 있습니다.
+- 기본은 AX 선택 텍스트 직접 교체입니다. AX 성공 응답 후 실제 필드 값을 읽어 반영된 것을 확인해야 완료로 표시합니다. 확인하지 못하면 자동 재시도하지 않고 설정의 **받아쓰기**에서 텍스트를 복사하도록 안내합니다. 필드가 필요한 AX 정보를 노출하지 않으면 자동 입력할 수 없습니다. ‘어떤 앱이나’라는 사용 목적에는 이 macOS 접근성 지원 한계가 있습니다.
 - **웹 입력 호환 · 클립보드 붙여넣기 허용**은 기본 꺼짐입니다. 켜면 확인된 웹 입력란은 처음부터 대상 프로세스에 Cmd+V를 보내고, 다른 입력란은 직접 쓰기를 지원하지 않을 때 이 경로를 사용합니다. 직접 쓰기를 이미 요청했다면 응답과 관계없이 같은 전사를 재전송하지 않습니다. 400ms 뒤 클립보드가 그대로일 때만 기존 내용을 복원하며, 같은 필드에서 결과 값을 읽어 완료를 확인합니다.
 - AX 직접 입력도 다른 프로세스와 원자적 트랜잭션을 제공하지 않습니다. 특히 대체 붙여넣기는 제출 직후 대상 앱 내부에서 포커스를 바꾸는 극단적 경합을 완전히 증명할 수 없습니다. 엄격한 안전성이 필요한 경우 기본 직접 입력만 사용하세요.
-- 처리 중 반복 누름은 무시합니다. 준비 전에 놓으면 취소하며 이전 세션 콜백은 무시합니다. 녹음은 최대 2분, 최종 처리는 15초 제한. 음성·전사 내용을 디스크나 서버에 저장하지 않습니다. 삽입에 실패하면 최종 텍스트가 패널에 남아 ‘텍스트 복사’로 가져올 수 있습니다. 명시적으로 취소하면 진행 중인 텍스트를 지웁니다.
+- 처리 중 반복 누름은 무시합니다. 준비 전에 놓으면 취소하며 이전 세션 콜백은 무시합니다. 녹음은 최대 2분, 최종 처리는 15초 제한. 음성·전사 내용을 디스크나 서버에 저장하지 않습니다. 삽입에 실패하면 최종 텍스트가 설정의 **받아쓰기**에 남아 ‘텍스트 복사’로 가져올 수 있습니다. 명시적으로 취소하면 진행 중인 텍스트를 지웁니다.
 
 ## 사용자 사전
 
-메뉴 막대나 펼친 패널에서 **사용자 사전**을 열어 원하는 표기와 발음을 등록하세요. 한 항목에 발음을 여러 개 추가할 수 있습니다. `⌘S`로 저장하고 `Esc`로 편집을 취소할 수 있습니다. **발음 녹음**은 마이크 권한과 준비된 Cohere Nano 모델이 필요합니다. 녹음을 끝내면 제안된 발음을 수정하고 확인한 뒤 저장할 수 있습니다.
+메뉴 막대나 설정의 **사용자 사전**을 열어 원하는 표기와 발음을 등록하세요. 한 항목에 발음을 여러 개 추가할 수 있습니다. `⌘S`로 저장하고 `Esc`로 편집을 취소할 수 있습니다. **발음 녹음**은 마이크 권한과 준비된 Cohere Nano 모델이 필요합니다. 녹음을 끝내면 제안된 발음을 수정하고 확인한 뒤 저장할 수 있습니다.
 
-사전은 이 Mac에 저장되며 Nano와 Apple 온디바이스 받아쓰기의 최종 입력과 복사에 적용됩니다. 발음은 대소문자를 구분하여 단어 단위로 일치시키고, 인식한 한국어 조사는 그대로 붙입니다. 펼친 패널에서 적용된 표기와 원문을 확인하고, **사전에 추가**를 눌러 원문 일부를 발음으로 선택할 수 있습니다.
+사전은 이 Mac에 저장되며 Nano와 Apple 온디바이스 받아쓰기의 최종 입력과 복사에 적용됩니다. 발음은 대소문자를 구분하여 단어 단위로 일치시키고, 인식한 한국어 조사는 그대로 붙입니다. 설정의 **받아쓰기**에서 적용된 표기와 원문을 확인하고, **사전에 추가**를 눌러 원문 일부를 발음으로 선택할 수 있습니다.
 
 ## 검증
 
@@ -59,13 +59,13 @@ Apple 인식 경로에서는 SpeechAnalyzer / SpeechTranscriber를 우선 사용
 
 전용 테스트 창의 **앱의 실제 AX 입력 경로 검사 · 녹음 없음**은 프로덕션 캡처·삽입 코드와 필드 읽기를 검사합니다. ‘권한 진단’의 **키 처리 자체 검사**는 시스템에 키를 전송하거나 녹음하지 않습니다. 별도 AppKit/WebKit 테스트 앱에서 웹 입력을 확인하려면 빌드한 뒤 `./scripts/test-insertion-fixture.sh web-rich paste`를 실행하세요. `./scripts/test-speech-fixture.sh`는 정상 실행 중인 앱을 종료한 상태에서 설치된 한국어 Speech 모델과 Yuna 합성 음성으로 연속 세션 및 오디오 준비를 검사합니다. 실제 마이크, 물리 키 입력, 대상 앱에서의 반영은 전용 테스트 필드부터 수동으로 확인하세요.
 
-`./scripts/test-insertion-fixture.sh session-web recreate`는 실제 WebKit 입력란을 받아쓰기 도중 다시 만들고, 놓는 순간의 입력란에 한 번만 붙여넣는지 확인합니다. `session-native`로 AppKit 입력란을 검사할 수 있습니다. 시나리오는 `normal`, `recreate`, `move`, `after-focus`, `after-move`, `after-value`, `cancel`이며, `button-` 접두사를 붙이면 패널 버튼 경로를 사용합니다. 이 검사는 테스트용 인식 결과를 사용하며 마이크를 사용하지 않습니다.
+`./scripts/test-insertion-fixture.sh session-web recreate`는 실제 WebKit 입력란을 받아쓰기 도중 다시 만들고, 놓는 순간의 입력란에 한 번만 붙여넣는지 확인합니다. `session-native`로 AppKit 입력란을 검사할 수 있습니다. 시나리오는 `normal`, `recreate`, `move`, `after-focus`, `after-move`, `after-value`, `cancel`이며, `button-` 접두사를 붙이면 녹음 버튼 경로를 사용합니다. 이 검사는 테스트용 인식 결과를 사용하며 마이크를 사용하지 않습니다.
 
 API 근거: [SpeechAnalyzer](https://developer.apple.com/documentation/speech/speechanalyzer), [SpeechTranscriber](https://developer.apple.com/documentation/speech/speechtranscriber), [DictationTranscriber](https://developer.apple.com/documentation/speech/dictationtranscriber), [AssetInventory](https://developer.apple.com/documentation/speech/assetinventory), [AVAudioEngine](https://developer.apple.com/documentation/avfaudio/avaudioengine), [CGEvent tap](https://developer.apple.com/documentation/coregraphics/cgevent/tapcreate(tap:place:options:eventsofinterest:callback:userinfo:)). 설치 SDK 인터페이스와 함께 확인했습니다.
 
 ### Cohere Nano on Mac
 
-On Apple Silicon, Blaaa can use Cohere Transcribe 2 Nano for automatic Korean and English recognition, including mixed phrases. While recording, revisable text appears beside the meter in the expanded panel. In the compact panel, the preview fits above or below the stationary seven-dot chip. On release, Blaaa decodes the full recording and checks the release-time caret before inserting the final text once. With Accessibility access, the compact chip opens near the caret or focused field when Blaaa can locate it, and otherwise uses the saved position. The preview keeps three rolling lines. Reduce Motion turns off the dot and particle animation. The compact chip hides when dictation ends. Open **패널 보기** from the menu bar for the last transcript and settings. The start sound plays on outputs macOS identifies as headphones. The stop sound plays after capture ends, subject to system mute and interface sound settings.
+On Apple Silicon, Blaaa can use Cohere Transcribe 2 Nano for automatic Korean and English recognition, including mixed phrases. While recording, revisable text fits above the stationary seven-dot indicator and keeps three rolling lines. On release, Blaaa decodes the full recording and checks the release-time caret before inserting the final text once. Reduce Motion turns off the dot and particle animation. The indicator hides when dictation ends. Open **설정…** from the menu bar, or press **⌘,** when Blaaa is active, for settings and the last transcript. The start sound plays on outputs macOS identifies as headphones. The stop sound plays after capture ends, subject to system mute and interface sound settings.
 
 Download the local Core ML weights once, then build. The setup script downloads about 555 MB to `~/Library/Application Support/Blaaa/Models/Cohere-Nano/q8` by default. Pass a directory to the script and set `BLAAA_NANO_MODEL_DIR` to the same path when launching the executable to use a separate model location.
 

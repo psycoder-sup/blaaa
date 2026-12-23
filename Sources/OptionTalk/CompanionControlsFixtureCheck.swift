@@ -12,7 +12,6 @@ import BlaaaCompanionLink
         }
         do {
             app.showTest()
-            app.showPanel()
             guard let window = app.testWindow, let editor = app.testEditor else {
                 throw TalkError("Dedicated test window did not open")
             }
@@ -20,12 +19,11 @@ import BlaaaCompanionLink
             editor.setSelectedRange(caret)
             let application = AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier)
             let test = try await visibleWindow(window.title, from: application)
-            let panel = try await visibleWindow(app.panel.title, from: application)
+
             guard app.companion.status == "Off", !app.companion.enabled,
                   find("BlaaaCompanionShowCode", in: test) == nil else {
                 throw TalkError("Receiver must start off")
             }
-            _ = try await visibleControl("BlaaaCompanionToggle", in: panel)
 
             try await press("BlaaaCompanionToggle", in: test)
             try await wait("pairing sheet opened and listener ready") {
@@ -49,27 +47,28 @@ import BlaaaCompanionLink
                 window.attachedSheet == nil && window.firstResponder === editor && editor.selectedRange() == caret
             }
 
-            _ = try await visibleControl("BlaaaCompanionShowCode", in: panel)
-            try await press("BlaaaCompanionToggle", in: panel)
+            app.presentSettings(.companion)
+            guard let settingsWindow = app.settingsWindow?.window else {
+                throw TalkError("Settings did not open")
+            }
+            let settings = try await visibleWindow(settingsWindow.title, from: application)
+            _ = try await visibleControl("BlaaaCompanionShowCode", in: settings)
+            try await press("BlaaaCompanionToggle", in: settings)
             try await wait("both windows reflect off and the code is revoked") {
                 app.companion.status == "Off" && app.companion.pairingCode == nil &&
                     find("BlaaaCompanionShowCode", in: test) == nil &&
-                    find("BlaaaCompanionShowCode", in: panel) == nil
+                    find("BlaaaCompanionShowCode", in: settings) == nil
             }
-            guard window.firstResponder === editor, editor.selectedRange() == caret else {
-                throw TalkError("The expanded panel unexpectedly displaced the test caret")
+            try await press("BlaaaCompanionToggle", in: settings)
+            try await wait("Settings opened its pairing sheet") {
+                settingsWindow.attachedSheet != nil && app.companion.status == "Ready to pair"
             }
-            try await press("BlaaaCompanionToggle", in: panel)
-            try await wait("expanded panel opened pairing over the active test window") {
-                window.attachedSheet != nil && app.companion.status == "Ready to pair"
-            }
-            try await press("BlaaaPairingDone", in: test)
-            try await wait("expanded panel pairing restored the active test caret") {
-                window.attachedSheet == nil && window.firstResponder === editor && editor.selectedRange() == caret
-            }
+            try await press("BlaaaPairingDone", in: settings)
+            try await wait("Settings pairing sheet dismissed") { settingsWindow.attachedSheet == nil }
+            app.showTest()
             try await press("BlaaaCompanionToggle", in: test)
             try await wait("test window turned the receiver off") { app.companion.status == "Off" }
-            print("Companion controls fixture: PASS (both windows, shared on/off, pairing dismissal, caret)")
+            print("Companion controls fixture: PASS (Settings and test field, shared on/off, pairing dismissal, caret)")
             return true
         } catch {
             print("Companion controls fixture: \(error.localizedDescription)")

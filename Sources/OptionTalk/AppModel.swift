@@ -9,9 +9,10 @@ import OptionTalkCore
     static let clipboardRecoveryStatus = "클립보드에 복사했습니다. ⌘V로 붙여넣으세요."
     let clipboardRecovered = PassthroughSubject<Void, Never>()
     @Published var status = "왼쪽 Option을 누른 채 말하세요"
-    @Published var shortcut = OptionSide(rawValue: UserDefaults.standard.string(forKey: "optionSide") ?? "left") ?? .left {
+    private let preferences: UserDefaults
+    @Published var shortcut: OptionSide {
         didSet {
-            UserDefaults.standard.set(shortcut.rawValue, forKey: "optionSide")
+            preferences.set(shortcut.rawValue, forKey: "optionSide")
             cancel("단축키 변경으로 취소했습니다."); keys.select(shortcut)
             status = "\(shortcut.label)을 누른 채 말하세요"; error = false
         }
@@ -45,11 +46,11 @@ import OptionTalkCore
     @Published private(set) var inputLevel = 0
     @Published private(set) var inputBands = BandSnapshot.zero
     @Published var error = false
-    @Published var expanded = false
-    @Published var locale = UserDefaults.standard.string(forKey: "locale") ?? "ko-KR" {
+    var openSettings: ((SettingsSection) -> Void)?
+    @Published var locale: String {
         didSet {
             guard locale != oldValue else { return }
-            UserDefaults.standard.set(locale, forKey: "locale")
+            preferences.set(locale, forKey: "locale")
             cancel("언어 변경으로 취소했습니다.")
             appleModelReady = false
             preloadedSpeech = nil
@@ -57,8 +58,8 @@ import OptionTalkCore
             Task { await checkModel(download: false) }
         }
     }
-    @Published var allowPaste = UserDefaults.standard.bool(forKey: "allowPaste") {
-        didSet { UserDefaults.standard.set(allowPaste, forKey: "allowPaste") }
+    @Published var allowPaste: Bool {
+        didSet { preferences.set(allowPaste, forKey: "allowPaste") }
     }
     @Published var useNano: Bool {
         didSet {
@@ -105,18 +106,24 @@ import OptionTalkCore
     init(
         sessionFixture: SessionFixtureConfiguration? = nil,
         dictionaryURL: URL? = nil,
-        useNano: Bool = UserDefaults.standard.object(forKey: "useNano") as? Bool ?? true,
-        saveNanoPreference: @escaping (Bool) -> Void = { UserDefaults.standard.set($0, forKey: "useNano") },
+        preferences: UserDefaults = .standard,
+        useNano: Bool? = nil,
+        saveNanoPreference: ((Bool) -> Void)? = nil,
         loadNano: @escaping () async throws -> NanoSpeechRuntime? = { try await NanoSpeechRuntime.loadInstalled() },
         recordingCue: ((RecordingCue?) -> Void)? = nil
     ) {
         self.sessionFixture = sessionFixture
+        self.preferences = preferences
         dictionary = DictionaryStore(url: dictionaryURL)
-        self.useNano = useNano
-        self.saveNanoPreference = saveNanoPreference
+        shortcut = OptionSide(rawValue: preferences.string(forKey: "optionSide") ?? "left") ?? .left
+        locale = preferences.string(forKey: "locale") ?? "ko-KR"
+        allowPaste = preferences.bool(forKey: "allowPaste")
+        let nanoEnabled = useNano ?? (preferences.object(forKey: "useNano") as? Bool) ?? true
+        self.useNano = nanoEnabled
+        self.saveNanoPreference = saveNanoPreference ?? { preferences.set($0, forKey: "useNano") }
         self.loadNano = loadNano
         self.recordingCue = recordingCue ?? (sessionFixture == nil ? RecordingCuePlayer().update : { _ in })
-        nanoStatus = useNano ? "Cohere Nano · 모델 확인 중…" : "Cohere Nano · 꺼짐"
+        nanoStatus = nanoEnabled ? "Cohere Nano · 모델 확인 중…" : "Cohere Nano · 꺼짐"
     }
     var showTestField: (() -> Void)?
     var accessibilityLabel: String {
@@ -335,9 +342,15 @@ import OptionTalkCore
             refreshPermissions()
             guard microphone && (fromButton || inputMonitoring) else {
                 let missing = [(!microphone, "마이크"), (!fromButton && !inputMonitoring, "입력 모니터링")].compactMap { $0.0 ? $0.1 : nil }
-                status = "필요한 권한: \(missing.joined(separator: " · "))"; error = true; expanded = true; trace(status); PipelineDiagnostics.shared.record("BLOCKED_PERMISSION"); return
+                status = "필요한 권한: \(missing.joined(separator: " · "))"; error = true; trace(status); PipelineDiagnostics.shared.record("BLOCKED_PERMISSION")
+                openSettings?(.permissions)
+                return
             }
-            guard modelReady else { status = "설정에서 언어 모델을 준비해 주세요."; error = true; expanded = true; trace(status); return }
+            guard modelReady else {
+                status = "설정에서 언어 모델을 준비해 주세요."; error = true; trace(status)
+                openSettings?(.models)
+                return
+            }
             speech = makeDictationSpeech()
         }
         guard let id = machine.begin() else { return }
@@ -455,7 +468,7 @@ import OptionTalkCore
                     PipelineDiagnostics.shared.record("FINAL_COPIED_TO_CLIPBOARD")
                     message = Self.clipboardRecoveryStatus
                 case .notDelivered(let failure):
-                    fail(failure + " 패널에서 텍스트를 복사해 주세요.", id: id)
+                    fail(failure + " 설정의 받아쓰기에서 텍스트를 복사해 주세요.", id: id)
                     return
                 case .protected:
                     fail(ProtectedInsertion().localizedDescription, id: id)

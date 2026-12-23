@@ -14,10 +14,7 @@ import XCTest
             let target = RecoveryTarget()
             let fixture = try RecoveryFixture(capture: { target })
             defer { fixture.close() }
-            let receiver = CompanionReceiver(captureCaret: { nil }, allowsInsertion: { false })
-            let panel = OverlayPanel(model: fixture.model,
-                                     companionControls: .init(receiver: receiver, toggle: {}, showCode: {}),
-                                     positionDefaults: nil, foregroundScreen: { screen },
+            let panel = OverlayPanel(model: fixture.model, foregroundScreen: { screen },
                                      shouldReduceMotion: { dismissWithNextSession })
             panel.appearance = NSAppearance(named: .aqua)
             panel.fitOnScreen()
@@ -33,7 +30,7 @@ import XCTest
             try fixture.assertRecovered()
             XCTAssertEqual(fixture.recoveryEvents, 1)
             XCTAssertEqual(fixture.pasteboard.writes, 1)
-            XCTAssertFalse(fixture.model.expanded)
+
             XCTAssertTrue(panel.isVisible)
             XCTAssertFalse(panel.isKeyWindow)
             XCTAssertTrue(panel.ignoresMouseEvents)
@@ -55,7 +52,7 @@ import XCTest
             if dismissWithNextSession {
                 fixture.model.holdButton(true)
                 try await waitForRecovery { fixture.model.recording && panel.frame.height != 54 }
-                XCTAssertFalse(panel.ignoresMouseEvents)
+                XCTAssertTrue(panel.ignoresMouseEvents)
                 fixture.model.cancel()
                 fixture.model.holdButton(false)
                 panel.fitOnScreen()
@@ -116,7 +113,7 @@ import XCTest
         target.complete(.unconfirmed("Direct write could not be confirmed"))
         try await fixture.finish()
         XCTAssertEqual(Array(editor.string.utf16), Array(RecoveryFixture.corrected.utf16))
-        XCTAssertFalse(fixture.model.expanded)
+
         fixture.assertPreserved("previous copy")
         XCTAssertEqual(fixture.model.text, RecoveryFixture.corrected)
     }
@@ -181,7 +178,7 @@ import XCTest
         target.complete(.fallbackCopied)
         try await fixture.finish()
         try fixture.assertRecovered()
-        XCTAssertFalse(fixture.model.expanded)
+
         XCTAssertEqual(fixture.pasteboard.writes, 1)
         XCTAssertTrue(editor.string.isEmpty)
         XCTAssertTrue(otherEditor.string.isEmpty)
@@ -209,7 +206,7 @@ import XCTest
             try await fixture.finish()
             XCTAssertEqual(fixture.model.text, RecoveryFixture.corrected)
             XCTAssertEqual(fixture.recoveryEvents, 0)
-            XCTAssertFalse(fixture.model.expanded)
+
             XCTAssertEqual(fixture.board.string(forType: .string), "previous copy")
             XCTAssertEqual(fixture.pasteboard.writes, 2)
             if let queuedPayload {

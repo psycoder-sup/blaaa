@@ -6,7 +6,10 @@ import BlaaaCompanionLink
 
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let model: AppModel
-    var panel: OverlayPanel!
+    private(set) var settingsWindow: SettingsWindow?
+    private var previousDictationApp: NSRunningApplication?
+    private var returnsToTestField = false
+    private var activeAppSubscription: AnyCancellable?
     private var listeningPanel: OverlayPanel!
     private(set) var dictionaryWindow: DictionaryWindow?
     var testWindow: NSWindow?
@@ -23,6 +26,7 @@ import BlaaaCompanionLink
             return target
         },
         permitsClipboardFallback: { AX.allowsCompanionClipboardFallback() },
+        store: companionStore,
         allowsInsertion: { [weak self] in self?.model.busy == false }
     )
     private var companionSubscription: AnyCancellable?
@@ -32,13 +36,15 @@ import BlaaaCompanionLink
     private let companionStatus = NSMenuItem()
     private let companionRememberStatus = NSMenuItem()
     private let companionForget = NSMenuItem()
+    private let companionStore: (any RememberedDeviceStore)?
     private let presentDictionary: @MainActor (NSWindow) -> Void
 
-    init(model: AppModel, presentDictionary: @escaping @MainActor (NSWindow) -> Void = { window in
+    init(model: AppModel, companionStore: (any RememberedDeviceStore)? = nil, presentDictionary: @escaping @MainActor (NSWindow) -> Void = { window in
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
     }) {
         self.model = model
+        self.companionStore = companionStore
         self.presentDictionary = presentDictionary
     }
 
@@ -78,9 +84,19 @@ import BlaaaCompanionLink
             Task { await model.runAudioFixture(url); NSApp.terminate(nil) }
             return
         }
-        let controls = companionControls(inTestWindow: false)
-        panel = OverlayPanel(model: model, companionControls: controls, isSettings: true)
-        listeningPanel = OverlayPanel(model: model, companionControls: controls, positionDefaults: nil)
+        configureInterface()
+        if CommandLine.arguments.contains("--companion-controls-fixture") {
+            Task { exit(await CompanionControlsFixtureCheck.run(self) ? 0 : 1) }
+            return
+        }
+        model.launch()
+        companionSubscription = model.$machine.map { $0.phase != .idle }.removeDuplicates().sink { [weak self] busy in
+            if busy { self?.companion.invalidateCaret() }
+        }
+        if CommandLine.arguments.contains("--test-field") || CommandLine.arguments.contains("--button-check") { showTest() }
+    }
+    func configureInterface() {
+        listeningPanel = OverlayPanel(model: model)
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         dictationStatusSubscription = model.$status.map { $0 == AppModel.clipboardRecoveryStatus }
             .removeDuplicates().sink { [weak self] copied in
@@ -90,8 +106,8 @@ import BlaaaCompanionLink
                 self?.statusItem.button?.toolTip = message
             }
         let menu = NSMenu()
-        menu.addItem(withTitle: "패널 보기", action: #selector(showPanel), keyEquivalent: "")
-        menu.addItem(withTitle: "패널 위치 초기화", action: #selector(resetPanelPosition), keyEquivalent: "")
+        menu.addItem(withTitle: "설정…", action: #selector(showSettings), keyEquivalent: ",")
+        installApplicationMenu()
         configureDictionaryAccess(in: menu)
         menu.addItem(withTitle: "전용 테스트 필드", action: #selector(showTest), keyEquivalent: "")
         let phone = NSMenuItem(title: "iPhone Companion", action: nil, keyEquivalent: "")
@@ -111,25 +127,63 @@ import BlaaaCompanionLink
         menu.addItem(.separator()); menu.addItem(withTitle: "Blaaa 종료", action: #selector(quit), keyEquivalent: "q")
         for item in menu.items { item.target = self }; statusItem.menu = menu
         model.showTestField = { [weak self] in self?.showTest() }
-        if CommandLine.arguments.contains("--companion-controls-fixture") {
-            Task { exit(await CompanionControlsFixtureCheck.run(self) ? 0 : 1) }
-            return
+        model.openSettings = { [weak self] section in self?.presentSettings(section) }
+    }
+
+    private func installApplicationMenu() {
+        let mainMenu = NSMenu()
+        let applicationItem = NSMenuItem()
+        let applicationMenu = NSMenu(title: "Blaaa")
+        applicationMenu.addItem(withTitle: "설정…", action: #selector(showSettings), keyEquivalent: ",").target = self
+        applicationMenu.addItem(.separator())
+        applicationMenu.addItem(withTitle: "Blaaa 종료", action: #selector(quit), keyEquivalent: "q").target = self
+        applicationItem.submenu = applicationMenu
+        mainMenu.addItem(applicationItem)
+        NSApp.mainMenu = mainMenu
+    }
+
+    @objc func showSettings() { presentSettings() }
+
+    func presentSettings(_ section: SettingsSection? = nil) {
+        rememberDictationTarget()
+        if settingsWindow == nil {
+            activeAppSubscription = NSWorkspace.shared.notificationCenter
+                .publisher(for: NSWorkspace.didActivateApplicationNotification)
+                .receive(on: RunLoop.main)
+                .sink { [weak self] _ in self?.rememberDictationTarget() }
+            settingsWindow = SettingsWindow(model: model, companion: companionControls(inTestWindow: false)) { [weak self] down in
+                self?.holdFromSettings(down)
+            }
         }
-        model.launch()
-        companionSubscription = model.$machine.map { $0.phase != .idle }.removeDuplicates().sink { [weak self] busy in
-            if busy { self?.companion.invalidateCaret() }
+        settingsWindow?.present(section)
+    }
+
+    private func rememberDictationTarget() {
+        if let frontmost = NSWorkspace.shared.frontmostApplication,
+           frontmost.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            previousDictationApp = frontmost
+            returnsToTestField = false
+        } else if testWindow?.isKeyWindow == true {
+            returnsToTestField = true
         }
-        if CommandLine.arguments.contains("--test-field") || CommandLine.arguments.contains("--button-check") { showTest() }
     }
-    @objc func showPanel() {
-        model.expanded = true
-        panel.fitOnScreen()
+
+    private func holdFromSettings(_ down: Bool) {
+        if down, !model.busy {
+            // Settings is key for editing. Return focus to the previous input app for
+            // this explicit recording action, then capture the actual caret on release.
+            if returnsToTestField, let testWindow, testWindow.isVisible {
+                testWindow.makeKeyAndOrderFront(nil)
+                restoreTestCaret()
+            } else if let app = previousDictationApp, !app.isTerminated {
+                NSApp.yieldActivation(to: app)
+                app.activate()
+            }
+        }
+        model.holdButton(down)
     }
-    @objc func resetPanelPosition() {
-        panel.resetPosition()
-    }
+
     func applicationDidChangeScreenParameters(_ notification: Notification) {
-        panel?.fitOnScreen()
         listeningPanel?.fitOnScreen()
     }
     @objc func quit() { NSApp.terminate(nil) }
@@ -212,6 +266,9 @@ import BlaaaCompanionLink
             alert.beginSheetModal(for: window) { [weak self] _ in
                 self?.restoreTestCaret(selection: selection)
             }
+        } else if let window = settingsWindow?.window, window.isKeyWindow {
+            guard window.attachedSheet == nil else { return }
+            alert.beginSheetModal(for: window)
         } else {
             alert.runModal()
         }

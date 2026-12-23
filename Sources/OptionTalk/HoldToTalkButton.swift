@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Receives pointer down/up without becoming first responder or activating the panel.
+/// Receives pointer down/up without becoming first responder.
 struct HoldToTalkButton: NSViewRepresentable {
     let action: (Bool) -> Void
     func makeNSView(context: Context) -> HoldSurface { let view = HoldSurface(); view.action = action; return view }
@@ -18,7 +18,13 @@ final class HoldSurface: NSView {
     override var mouseDownCanMoveWindow: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with event: NSEvent) { held = true; needsDisplay = true; action?(true) }
-    override func mouseUp(with event: NSEvent) { if held { held = false; needsDisplay = true; action?(false) } }
+    override func mouseUp(with event: NSEvent) { release() }
+    func release() {
+        guard held else { return }
+        held = false
+        needsDisplay = true
+        action?(false)
+    }
     override func draw(_ dirtyRect: NSRect) {
         (held ? NSColor.systemRed : NSColor.systemTeal).withAlphaComponent(0.22).setFill()
         NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 8, yRadius: 8).fill()

@@ -12,12 +12,10 @@ final class OverlayPreviewTests: XCTestCase {
         let model = AppModel(sessionFixture: .init(pid: 0, allowPaste: false, makeSpeech: { speech }),
                              useNano: false, saveNanoPreference: { _ in })
         defer { model.shutdown() }
-        let receiver = CompanionReceiver(captureCaret: { nil }, allowsInsertion: { false })
         let paragraph = String(repeating: "가나다라마바사아자차카타파하", count: 9)
 
         for reduceMotion in [false, true] {
-            let panel = OverlayPanel(model: model, companionControls: .init(receiver: receiver, toggle: {}, showCode: {}),
-                                     positionDefaults: nil, foregroundScreen: { screen },
+            let panel = OverlayPanel(model: model, foregroundScreen: { screen },
                                      shouldReduceMotion: { reduceMotion })
             model.holdButton(true)
             panel.fitOnScreen()
@@ -70,8 +68,6 @@ final class OverlayPreviewTests: XCTestCase {
         let model = AppModel(sessionFixture: .init(pid: 0, allowPaste: false, makeSpeech: { speech }),
                              useNano: false, saveNanoPreference: { _ in })
         defer { model.shutdown() }
-        let receiver = CompanionReceiver(captureCaret: { nil }, allowsInsertion: { false })
-        let controls = CompanionControls(receiver: receiver, toggle: {}, showCode: {})
         let directory = ProcessInfo.processInfo.environment["BLAAA_OVERLAY_EVIDENCE_DIR"].map {
             URL(fileURLWithPath: $0, isDirectory: true)
         }
@@ -81,8 +77,7 @@ final class OverlayPreviewTests: XCTestCase {
 
         let motionModes = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? [true] : [false, true]
         for reduceMotion in motionModes {
-            let panel = OverlayPanel(model: model, companionControls: controls, positionDefaults: nil,
-                                     shouldReduceMotion: { reduceMotion })
+            let panel = OverlayPanel(model: model, shouldReduceMotion: { reduceMotion })
             panel.appearance = NSAppearance(named: .aqua)
             model.holdButton(true)
             try await waitFor { model.recording && panel.isVisible }
@@ -180,10 +175,8 @@ final class OverlayPreviewTests: XCTestCase {
         func key(_ down: Bool) {
             model.keys.receive(type: .flagsChanged, code: side.keyCode, flags: down ? 0x80000 | side.deviceMask : 0)
         }
-        let receiver = CompanionReceiver(captureCaret: { nil }, allowsInsertion: { false })
         var reduceMotion = false
-        let panel = OverlayPanel(model: model, companionControls: .init(receiver: receiver, toggle: {}, showCode: {}),
-                                 positionDefaults: nil, foregroundScreen: { screen }, shouldReduceMotion: { reduceMotion })
+        let panel = OverlayPanel(model: model, foregroundScreen: { screen }, shouldReduceMotion: { reduceMotion })
         panel.appearance = NSAppearance(named: .aqua)
         panel.fitOnScreen()
         XCTAssertFalse(panel.isVisible)
@@ -312,54 +305,43 @@ final class OverlayPreviewTests: XCTestCase {
         try await waitFor { !panel.isVisible }
     }
 
-    @MainActor func testSettingsDragAndManualVisibilityDoNotAffectListeningAnchor() async throws {
+    @MainActor func testSettingsAndDictationIndicatorAreIndependent() async throws {
         _ = NSApplication.shared
         let screen = try XCTUnwrap(NSScreen.screens.first)
         let speech = OverlayFixtureSpeech()
         let model = AppModel(sessionFixture: .init(pid: 0, allowPaste: false, makeSpeech: { speech }),
                              useNano: false, saveNanoPreference: { _ in })
-        defer { model.shutdown() }
         let receiver = CompanionReceiver(captureCaret: { nil }, allowsInsertion: { false })
         let controls = CompanionControls(receiver: receiver, toggle: {}, showCode: {})
-        let prefs = OverlayPositionDefaults()
-        let settings = OverlayPanel(model: model, companionControls: controls, positionDefaults: prefs,
-                                    isSettings: true, shouldReduceMotion: { true })
+        let settings = SettingsWindow(model: model, companion: controls, hold: model.holdButton)
+        defer { model.shutdown(); settings.window.orderOut(nil) }
         var screenLookups = 0
-        let panel = OverlayPanel(model: model, companionControls: controls, positionDefaults: nil, foregroundScreen: {
+        let panel = OverlayPanel(model: model, foregroundScreen: {
             screenLookups += 1
             return screen
         }, shouldReduceMotion: { true })
-        model.expanded = true
-        settings.fitOnScreen()
-        XCTAssertTrue(settings.isVisible)
-        let original = settings.frame
-        settings.drag(from: original.center, to: original.center.offsetBy(dx: 120, dy: 80))
-        XCTAssertTrue(settings.finishDrag(at: original.center.offsetBy(dx: 120, dy: 80)))
-        let saved = settings.frame
-        XCTAssertNotEqual(saved, original)
-        let restored = OverlayPanel(model: model, companionControls: controls, positionDefaults: prefs, isSettings: true)
-        restored.fitOnScreen()
-        XCTAssertEqual(restored.frame, saved)
-        restored.orderOut(nil)
+        panel.fitOnScreen()
+        XCTAssertFalse(panel.isVisible)
+        settings.window.orderFrontRegardless()
+        XCTAssertTrue(settings.window.isVisible)
+        XCTAssertFalse(panel.isVisible)
 
         model.holdButton(true)
         try await waitFor { model.recording && panel.isVisible }
         let anchor = try actualChip(in: panel)
         XCTAssertEqual(anchor.midX, screen.visibleFrame.midX, accuracy: 0.01)
+        XCTAssertTrue(panel.ignoresMouseEvents)
         speech.update?("안녕하세요")
         panel.fitOnScreen()
-        panel.drag(from: anchor.center, to: anchor.center.offsetBy(dx: 100, dy: 80))
-        XCTAssertFalse(panel.finishDrag(at: anchor.center.offsetBy(dx: 100, dy: 80)))
         XCTAssertEqual(try actualChip(in: panel), anchor)
-        XCTAssertEqual(settings.frame, saved)
         XCTAssertEqual(screenLookups, 1)
+        settings.window.close()
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertTrue(model.recording)
         model.cancel()
         model.holdButton(false)
         try await waitFor { !panel.isVisible }
-        XCTAssertTrue(settings.isVisible)
-        model.expanded = false
-        settings.fitOnScreen()
-        XCTAssertFalse(settings.isVisible)
+        XCTAssertFalse(settings.window.isVisible)
     }
 
     @MainActor func testReduceMotionOrdersOutWithoutFade() {
@@ -367,9 +349,7 @@ final class OverlayPreviewTests: XCTestCase {
         let model = AppModel(sessionFixture: .init(pid: 0, allowPaste: false, makeSpeech: { OverlayFixtureSpeech() }),
                              useNano: false, saveNanoPreference: { _ in })
         defer { model.shutdown() }
-        let receiver = CompanionReceiver(captureCaret: { nil }, allowsInsertion: { false })
-        let panel = OverlayPanel(model: model, companionControls: .init(receiver: receiver, toggle: {}, showCode: {}),
-                                 positionDefaults: nil, shouldReduceMotion: { true })
+        let panel = OverlayPanel(model: model, shouldReduceMotion: { true })
         model.holdButton(true)
         panel.fitOnScreen()
         XCTAssertTrue(panel.isVisible)
@@ -389,29 +369,15 @@ final class OverlayPreviewTests: XCTestCase {
     }
 
     @MainActor private func actualChip(in panel: OverlayPanel) throws -> CGRect {
-        func surface(_ view: NSView) -> PanelDragRegion.Surface? {
-            (view as? PanelDragRegion.Surface) ?? view.subviews.lazy.compactMap(surface).first
+        func surface(_ view: NSView) -> DictationIndicatorAccessibility? {
+            (view as? DictationIndicatorAccessibility) ?? view.subviews.lazy.compactMap(surface).first
         }
         let host = try XCTUnwrap(panel.contentView)
         host.layoutSubtreeIfNeeded()
-        let dragRegion = try XCTUnwrap(surface(host))
-        return panel.convertToScreen(dragRegion.convert(dragRegion.bounds, to: nil))
+        let indicator = try XCTUnwrap(surface(host))
+        return panel.convertToScreen(indicator.convert(indicator.bounds, to: nil))
     }
 
-}
-
-private extension CGPoint {
-    func offsetBy(dx: CGFloat, dy: CGFloat) -> CGPoint { CGPoint(x: x + dx, y: y + dy) }
-}
-
-private extension CGRect {
-    var center: CGPoint { CGPoint(x: midX, y: midY) }
-}
-
-private final class OverlayPositionDefaults: UserDefaults, @unchecked Sendable {
-    private var position: Data?
-    override func data(forKey defaultName: String) -> Data? { position }
-    override func set(_ value: Any?, forKey defaultName: String) { position = value as? Data }
 }
 
 @MainActor private final class OverlayFixtureSpeech: DictationSpeech {
