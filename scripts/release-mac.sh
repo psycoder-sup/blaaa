@@ -27,7 +27,7 @@ if [[ "$mode" == prepare ]]; then
 fi
 
 work="$(mktemp -d "$output/.blaaa-release.XXXXXXXX")"
-trap 'rm -rf -- "$work"' EXIT
+trap 'rm -rf -- "$work"' EXIT ZERR
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
