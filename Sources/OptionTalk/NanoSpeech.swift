@@ -67,7 +67,7 @@ actor NanoSpeechRuntime {
 }
 
 /// The tap supplies a reusable buffer. Convert synchronously and yield owned samples.
-private final class NanoAudioInput: @unchecked Sendable {
+final class NanoAudioInput: @unchecked Sendable {
     let stream: AsyncThrowingStream<[Float], Error>
     private let continuation: AsyncThrowingStream<[Float], Error>.Continuation
     private let lock = NSLock()

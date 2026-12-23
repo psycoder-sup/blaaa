@@ -10,8 +10,7 @@ final class SpectrumMeter: @unchecked Sendable {
     var snapshot: BandSnapshot { lock.withLock { value } }
 
     func feed(_ buffer: AVAudioPCMBuffer) {
-        guard buffer.frameLength > 0, let channels = buffer.floatChannelData,
-              buffer.format.sampleRate > 0, lock.try() else { return }
+        guard buffer.frameLength > 0, buffer.format.sampleRate > 0, lock.try() else { return }
         guard !pending else { lock.unlock(); return }
         pending = true
         lock.unlock()
@@ -19,7 +18,17 @@ final class SpectrumMeter: @unchecked Sendable {
         let stride = buffer.stride
         let rate = buffer.format.sampleRate
         // Own the samples before returning the reusable tap buffer.
-        let samples = (0..<count).map { Double(channels[0][$0 * stride]) }
+        let samples: [Double]
+        if let channels = buffer.floatChannelData {
+            samples = (0..<count).map { Double(channels[0][$0 * stride]) }
+        } else if let channels = buffer.int16ChannelData {
+            samples = (0..<count).map { Double(channels[0][$0 * stride]) / 32768 }
+        } else if let channels = buffer.int32ChannelData {
+            samples = (0..<count).map { Double(channels[0][$0 * stride]) / 2147483648 }
+        } else {
+            lock.withLock { pending = false }
+            return
+        }
         queue.async { [self] in
             let measured = Self.measure(samples, sampleRate: rate)
             for lane in 0..<7 {

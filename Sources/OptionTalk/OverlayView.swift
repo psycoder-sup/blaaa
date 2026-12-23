@@ -129,6 +129,7 @@ struct OverlayView: View {
     @ViewBuilder
     private var livePreview: some View {
         let label = RollingPreviewLines(preview: preview, animatesInk: fadeEnd != nil)
+            .environment(\.colorScheme, .dark)
             .frame(width: preview.size?.width, height: preview.size?.height)
         TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion || !model.recording)) { tick in
             let time = ProcessInfo.processInfo.systemUptime + tick.date.timeIntervalSinceNow
@@ -136,26 +137,13 @@ struct OverlayView: View {
                 signal?.pendants(at: time, meter: meter) ?? []
             } ?? [] : []
             let shape = PendantPreviewShape(pendants: pendants, centerX: (preview.size?.width ?? 0) / 2)
-            if reduceTransparency || contrast == .increased {
-                label.background(Color(nsColor: .windowBackgroundColor), in: shape)
-            } else {
-                label.background(Color(nsColor: .windowBackgroundColor).opacity(0.76), in: shape)
-                    .glassEffect(.regular, in: shape)
-            }
+            label.background(Color(white: 0.17), in: shape)
         }
     }
 
     @ViewBuilder
     private var chipSurface: some View {
-        if reduceTransparency {
-            chipContent
-                .background(Color(nsColor: .windowBackgroundColor), in: Capsule())
-        } else {
-            chipContent
-                // Keep the foreground legible when the window behind the glass has the opposite appearance.
-                .background(Color(nsColor: .windowBackgroundColor).opacity(0.45), in: Capsule())
-                .glassEffect(.regular.interactive(), in: Capsule())
-        }
+        chipContent.background(Color(white: 0.13), in: Capsule())
     }
 
     private var meter: some View {
