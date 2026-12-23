@@ -1,6 +1,6 @@
 # Blaaa Mac 배포
 
-Apple Silicon Mac의 macOS 27.0 이상용 DMG입니다. 파일명은 `Resources/Info.plist`의 버전과 빌드 번호를 사용합니다. 예를 들어 `1.0.0 (13)`의 웹사이트 파일명은 `Blaaa-1.0.0-13-macos-arm64.dmg`입니다. 지원 Mac은 [Apple 호환성 목록](https://support.apple.com/en-us/127255)에서 확인합니다.
+Apple Silicon Mac의 macOS 27.0 이상용 DMG입니다. 파일명은 `Resources/Info.plist`의 버전과 빌드 번호를 사용합니다. 예를 들어 `1.0.1 (14)`의 웹사이트 파일명은 `Blaaa-1.0.1-14-macos-arm64.dmg`입니다. 지원 Mac은 [Apple 호환성 목록](https://support.apple.com/en-us/127255)에서 확인합니다.
 
 ## DMG 만들기
 
@@ -17,7 +17,9 @@ python3 -m pip install dmgbuild==1.6.7 ds_store==1.3.1 mac_alias==2.2.0
 `-local-test.dmg`는 Finder 배치와 ad-hoc 서명 앱 복사를 확인하는 로컬 검증용입니다.
 
 ```sh
-BLAAA_DEVELOPER_ID=YOUR_DEVELOPER_ID_SHA1 ./scripts/release-mac.sh prepare build/mac-release
+BLAAA_DEVELOPER_ID=YOUR_DEVELOPER_ID_SHA1 \
+BLAAA_SPARKLE_PUBLIC_KEY=YOUR_PROVISIONED_PUBLIC_KEY \
+./scripts/release-mac.sh prepare build/mac-release
 ```
 
 위 명령의 `YOUR_DEVELOPER_ID_SHA1`을 Developer ID Application 인증서의 실제 SHA-1로 바꿉니다. 서명에는 대응하는 키체인 개인 키가 필요합니다. 스크립트는 hardened runtime과 마이크 entitlement가 있는 앱을 서명합니다. 앱을 읽기 전용 DMG에 넣고 DMG에도 보안 타임스탬프로 서명해 `-notary-input.dmg`를 만듭니다. [Apple의 웹 배포 패키징](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution), [오디오 입력 entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.device.audio-input)
@@ -25,7 +27,7 @@ BLAAA_DEVELOPER_ID=YOUR_DEVELOPER_ID_SHA1 ./scripts/release-mac.sh prepare build
 별도로 승인된 공증 절차에서 `-notary-input.dmg`를 제출합니다. Apple 공증 서비스 인증에는 App Store Connect API 키 또는 Apple 계정의 앱 암호 기반 인증이 필요합니다. 결과가 `Accepted`이고 로그를 확인한 뒤 같은 DMG를 최종화 명령에 넘깁니다. 스크립트는 사본에 티켓을 붙이고 DMG의 서명과 Gatekeeper 판정을 확인합니다. 읽기 전용으로 마운트하고 격리 경로에 복사한 앱의 서명까지 확인한 뒤 최종 DMG와 SHA-256을 출력합니다. [Apple 공증 절차](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow/)
 
 ```sh
-./scripts/release-mac.sh finalize build/mac-release build/mac-release/Blaaa-1.0.0-13-macos-arm64-notary-input.dmg
+./scripts/release-mac.sh finalize build/mac-release build/mac-release/Blaaa-1.0.1-14-macos-arm64-notary-input.dmg
 ```
 
 macOS 27의 깨끗한 VM이나 별도 테스트 Mac에서 최종 DMG를 브라우저로 내려받고 아래 설치 절차대로 진행합니다. 첫 실행이 Gatekeeper를 통과하는지 확인합니다. 권한을 부여한 뒤 Apple 음성 모델 준비, 물리 Option 키 녹음, 전용 필드 입력을 확인합니다. Nano 다운로드와 받아쓰기도 확인합니다.
@@ -53,13 +55,13 @@ FluidAudio의 Cohere Nano 경로에는 별도 Core ML 모델이 필요합니다.
 
 ## 자동 업데이트 통합
 
-빌드 13 후보는 자동 업데이트가 들어가기 전의 검증용입니다. 자동 업데이트가 필요한 사용자는 이를 지원하는 첫 버전을 DMG로 설치해야 합니다.
+빌드 14는 Sparkle을 포함하는 첫 버전입니다. 자동 업데이트를 사용하려면 빌드 13에서 빌드 14로 이동할 때 서명 및 공증된 DMG를 한 번 설치합니다. [Blaaa 업데이트 배포 절차](mac-updates.md)
 
-Sparkle을 통합할 경우 `scripts/release-mac.sh`의 앱 조립 단계에서 언어 리소스를 복사한 뒤, 앱의 `codesign`을 실행하기 전에 프레임워크를 `Contents/Frameworks`에 넣습니다. 프레임워크 내부 심볼릭 링크와 각 도구의 권한 설정을 보존합니다. 헬퍼와 사용 중인 XPC 서비스, 프레임워크, 앱 순서로 Developer ID 서명합니다. 앱은 Sparkle의 HTTPS 피드 URL과 업데이트 검증용 공개 키를 번들에 넣습니다. 업데이트 서명용 개인 키는 배포 시스템의 보호된 키 저장소에 둡니다. [Sparkle 중첩 서명](https://sparkle-project.org/documentation/sandboxing/), [Apple 중첩 코드 서명](https://developer.apple.com/documentation/xcode/using-the-latest-code-signature-format)
+`scripts/release-mac.sh`는 앱을 서명하기 전에 `scripts/sparkle-bundle.sh`로 프레임워크를 `Contents/Frameworks`에 넣습니다. 프레임워크 내부 심볼릭 링크와 각 도구의 권한 설정을 보존합니다. 배포용은 헬퍼와 XPC 서비스, 프레임워크, 앱 순서로 Developer ID 서명합니다. 앱은 Sparkle의 HTTPS 피드 URL과 업데이트 검증용 공개 키를 번들에 넣습니다. 업데이트 서명용 개인 키는 배포 시스템의 보호된 키 저장소에 둡니다. [Sparkle 중첩 서명](https://sparkle-project.org/documentation/sandboxing/), [Apple 중첩 코드 서명](https://developer.apple.com/documentation/xcode/using-the-latest-code-signature-format)
 
-`verify_app`의 허용 목록에 선택한 Sparkle 버전의 프레임워크와 중첩 구성만 추가합니다. 링크가 프레임워크 내부를 가리키고, 격리 복사본이 `@rpath`에서 프레임워크를 찾으며, 중첩 서명이 모두 유효한지 확인합니다.
+패키징 검사는 고정 버전의 프레임워크 링크 구조와 앱의 `@rpath` 연결을 확인합니다. Developer ID 배포용에는 같은 팀의 중첩 서명과 서명 검증용 설정이 필요합니다.
 
-예정된 헬퍼 계약은 `scripts/sparkle-bundle.sh {local|release} APP SWIFTPM_SCRATCH IDENTITY`입니다. 헬퍼가 확정되면 앱 서명 직전에 연결합니다. `candidate`는 `local`과 ad-hoc 신원 `-`를, `prepare`는 `release`와 `BLAAA_DEVELOPER_ID`를 사용하며 `BLAAA_SPARKLE_PUBLIC_KEY`도 전달합니다. `scripts/sparkle-appcast.py`에는 `finalize`가 티켓 검증까지 마친 DMG를 전달합니다.
+`candidate`는 ad-hoc 서명을 적용하고 업데이트 URL과 공개 키를 넣지 않습니다. `prepare`에는 `BLAAA_DEVELOPER_ID`와 지급된 `BLAAA_SPARKLE_PUBLIC_KEY`가 필요합니다. `scripts/sparkle-appcast.py`에는 `finalize`가 티켓 검증까지 마친 DMG를 전달합니다.
 
 서명, 공증, 티켓 첨부를 마친 DMG에서만 업데이트 피드를 생성합니다. 최종 DMG 바이트로 EdDSA 서명, 바이트 길이, SHA-256을 산출하고, `CFBundleVersion`이 기존 배포 빌드보다 큰지 확인합니다. 피드에는 최종 HTTPS 다운로드 URL, 빌드·표시 버전, 최소 macOS, 길이와 업데이트 서명을 기록합니다. 같은 DMG를 격리된 설치본의 자동 업데이트 경로에서 검증한 뒤 게시할 수 있습니다. [Sparkle 업데이트 배포](https://sparkle-project.org/documentation/publishing/)
 

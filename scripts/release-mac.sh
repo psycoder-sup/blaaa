@@ -19,6 +19,8 @@ output="${2:A}"
 
 developer_id='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
 if [[ "$mode" == prepare ]]; then
+    [[ -n "${BLAAA_SPARKLE_PUBLIC_KEY:-}" ]] ||
+        fail "Set BLAAA_SPARKLE_PUBLIC_KEY to the provisioned Blaaa Sparkle public key."
     identity="${BLAAA_DEVELOPER_ID:-}"
     [[ "${#identity}" == 40 && "$identity" != *[^0-9A-F]* ]] ||
         fail "Set BLAAA_DEVELOPER_ID to the SHA-1 of a Developer ID Application signing identity."
@@ -41,14 +43,58 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 app="$work/Blaaa.app"
+verify_sparkle() {
+    local bundle="$1" plist="$1/Contents/Info.plist"
+    local framework="$bundle/Contents/Frameworks/Sparkle.framework" entry team requirement key
+    local -a symlinks
+    [[ -d "$framework" && ! -L "$framework" ]]
+    symlinks=("$framework"/**/*(@DN))
+    [[ "${#symlinks}" == 9 && -L "$framework/Versions/Current" &&
+       "$(readlink "$framework/Versions/Current")" == B ]]
+    for entry in Autoupdate Headers Modules PrivateHeaders Resources Sparkle Updater.app XPCServices; do
+        [[ -L "$framework/$entry" && "$(readlink "$framework/$entry")" == "Versions/Current/$entry" ]]
+    done
+    [[ "$(plutil -extract CFBundleShortVersionString raw "$framework/Resources/Info.plist")" == 2.11.0 ]]
+    local linked
+    linked="$(xcrun otool -L "$bundle/Contents/MacOS/OptionTalk")"
+    [[ "$linked" == *'@rpath/Sparkle.framework/Versions/B/Sparkle'* ]]
+
+    for key in SUVerifyUpdateBeforeExtraction SURequireSignedFeed SURequireFeedBundleIdentifier; do
+        [[ "$(plutil -extract "$key" raw -expect bool "$plist")" == true ]]
+    done
+    for key in SUAllowsKeyRotationBeforeExtraction SUAllowsAutomaticUpdates SUAutomaticallyUpdate SUEnableSystemProfiling; do
+        [[ "$(plutil -extract "$key" raw -expect bool "$plist")" == false ]]
+    done
+    [[ "$(plutil -extract SUSignedFeedFailureExpirationInterval raw -expect integer "$plist")" == 0 ]]
+    if [[ "$mode" == candidate ]]; then
+        if plutil -extract SUFeedURL raw "$plist" >/dev/null 2>&1 ||
+           plutil -extract SUPublicEDKey raw "$plist" >/dev/null 2>&1; then
+            fail "Local candidates must have no Sparkle feed or update key."
+        fi
+    else
+        [[ "$(plutil -extract SUFeedURL raw "$plist")" == https://psycoder.dev/blaaa/appcast.xml ]]
+        key="$(plutil -extract SUPublicEDKey raw "$plist")"
+        [[ "$key" =~ '^[A-Za-z0-9+/]{43}=$' && "$(print -rn -- "$key" | base64 -D | base64)" == "$key" ]]
+        team="$(codesign --display --verbose=4 "$bundle" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+        [[ "$team" =~ '^[A-Z0-9]{10}$' ]]
+        requirement="$developer_id and certificate leaf[subject.OU] = \"$team\""
+        for entry in "$framework" "$framework/Versions/B/Autoupdate" \
+            "$framework/Versions/B/Updater.app" "$framework"/Versions/B/XPCServices/*.xpc; do
+            codesign --verify --strict --test-requirement "=$requirement" "$entry"
+        done
+    fi
+    codesign --verify --deep --strict "$framework"
+}
+
 verify_app() {
     local bundle="$1" plist="$1/Contents/Info.plist" executable="$1/Contents/MacOS/OptionTalk"
     local signature relative locale table
-    local -a expected
+    local -a expected actual
     expected=(
         Contents Contents/Info.plist Contents/MacOS Contents/MacOS/OptionTalk
         Contents/Resources Contents/Resources/Blaaa.icns Contents/Resources/FluidAudio-LICENSE.txt
         Contents/Resources/setup-nano-model.sh Contents/Resources/nano-model.sha256
+        Contents/Frameworks Contents/Frameworks/Sparkle.framework
         Contents/_CodeSignature Contents/_CodeSignature/CodeResources
     )
     [[ ! -e "$bundle/Contents/CodeResources" ]] || expected+=(Contents/CodeResources)
@@ -64,10 +110,12 @@ verify_app() {
         fi
     done
     for relative in "$bundle"/**/*(DN); do
+        [[ "$relative" != "$bundle/Contents/Frameworks/Sparkle.framework/"* ]] || continue
         [[ ! -L "$relative" ]] || fail "Unexpected symbolic link in the app bundle."
+        actual+=("${relative#"$bundle/"}")
     done
     diff -u <(printf '%s\n' "${expected[@]}" | LC_ALL=C sort) \
-        <(cd "$bundle" && printf '%s\n' **/*(DN) | LC_ALL=C sort)
+        <(printf '%s\n' "${actual[@]}" | LC_ALL=C sort)
     [[ "$(plutil -extract CFBundleIdentifier raw "$plist")" == local.optiontalk.mac ]]
     [[ "$(plutil -extract CFBundleExecutable raw "$plist")" == OptionTalk ]]
     [[ "$(xcrun lipo -archs "$executable")" == arm64 ]]
@@ -77,6 +125,7 @@ verify_app() {
     build="$(plutil -extract CFBundleVersion raw "$plist")"
     [[ "$version" =~ '^[0-9]+\.[0-9]+\.[0-9]+$' && "$build" =~ '^[0-9]+$' ]]
     codesign --verify --deep --strict "$bundle"
+    verify_sparkle "$bundle"
     if [[ "$mode" != candidate ]]; then
         codesign --verify --test-requirement "=${developer_id}" "$bundle"
         signature="$(codesign --display --verbose=4 "$bundle" 2>&1)"
@@ -145,8 +194,11 @@ else
     signing=(--sign - --timestamp=none)
     suffix=-local-test
     if [[ "$mode" == prepare ]]; then
+        "$work/source/scripts/sparkle-bundle.sh" release "$app" "$work/swift" "$identity"
         signing=(--sign "$identity" --timestamp)
         suffix=-notary-input
+    else
+        "$work/source/scripts/sparkle-bundle.sh" local "$app" "$work/swift" -
     fi
     codesign --force "${signing[@]}" --options runtime \
         --entitlements "$work/source/Resources/Release.entitlements" "$app"

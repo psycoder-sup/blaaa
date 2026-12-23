@@ -12,12 +12,27 @@ import XCTest
         XCTAssertEqual(search("clipboard paste").first?.destination.group, .insertion)
         XCTAssertEqual(search("오른쪽 Option").first?.destination.group, .shortcut)
         XCTAssertTrue(search("pairing code").contains { $0.destination.group == .companion })
+        XCTAssertTrue(search("software update").contains { $0.destination.section == .updates })
+        XCTAssertTrue(search("업데이트 자동 확인").contains { $0.destination.section == .updates })
         XCTAssertTrue(search("사전에 추가").isEmpty)
         XCTAssertEqual(search("사전에 추가", transcript: true).first?.destination.group, .session)
         XCTAssertTrue(search("원문", transcript: true).isEmpty)
         XCTAssertEqual(search("원문", transcript: true, corrections: true).first?.destination.group, .session)
         XCTAssertTrue(search("    ").isEmpty)
         XCTAssertTrue(search("payment account").isEmpty)
+    }
+
+    func testUpdaterStaysUnavailableWithoutReleaseConfiguration() {
+        guard Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") == nil else {
+            XCTFail("This fixture requires an unconfigured test host.")
+            return
+        }
+        let updater = AppUpdater(isBusy: { false })
+        updater.start()
+        updater.check()
+        XCTAssertFalse(updater.available)
+        XCTAssertFalse(updater.canCheck)
+        XCTAssertFalse(updater.checksAutomatically)
     }
 
     func testPermissionSearchUsesTheSameLabelAsTheSettingsPage() {
