@@ -65,7 +65,9 @@ class BuildScriptSafetyTests(unittest.TestCase):
         self.assertEqual((bundle / "Contents/MacOS/OptionTalk").read_text(), "new executable")
         self.assertTrue((bundle / "Contents/Frameworks/Sparkle.framework").is_dir())
         for locale in ("en", "ko"):
-            self.assertEqual((bundle / f"Contents/Resources/{locale}.lproj/Updates.strings").read_text(), locale)
+            source = self.root / f"Resources/{locale}.lproj/Updates.strings"
+            packaged = bundle / f"Contents/Resources/{locale}.lproj/Updates.strings"
+            self.assertEqual(packaged.read_bytes(), source.read_bytes())
         resolved = self.run_build("--app-path")
         self.assertEqual(resolved.returncode, 0, resolved.stderr)
         self.assertEqual(resolved.stdout.strip(), str(bundle))
