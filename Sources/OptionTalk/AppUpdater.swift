@@ -16,7 +16,7 @@ enum UpdateText {
 
     private let isBusy: () -> Bool
     private var updater: SPUUpdater?
-    private var termination: Task<Void, Never>?
+    private lazy var deferral = UpdateDeferral(isBusy: isBusy)
 
     init(isBusy: @escaping () -> Bool) {
         self.isBusy = isBusy
@@ -28,8 +28,7 @@ enum UpdateText {
               !url.isEmpty,
               let key = Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") as? String,
               Data(base64Encoded: key)?.count == 32 else { return }
-        let driver = DictationSafeUpdateDriver(hostBundle: .main, delegate: nil)
-        driver.isBusy = isBusy
+        let driver = DictationSafeUpdateDriver(hostBundle: .main, deferral: deferral)
         let updater = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: driver, delegate: nil)
         do {
             try updater.start()
@@ -52,70 +51,57 @@ enum UpdateText {
     }
 
     func deferTerminationIfNeeded() -> Bool {
-        guard updater?.sessionInProgress == true, isBusy() else { return false }
-        if termination == nil {
-            termination = Task {
-                while isBusy() { try? await Task.sleep(for: .milliseconds(100)) }
-                NSApp.reply(toApplicationShouldTerminate: true)
-            }
+        deferral.deferTerminationIfNeeded(updating: updater?.sessionInProgress == true) { allow in
+            NSApp.reply(toApplicationShouldTerminate: allow)
         }
-        return true
     }
 }
 
 @MainActor private final class DictationSafeUpdateDriver: SPUStandardUserDriver {
-    var isBusy: () -> Bool = { false }
-    private var presentations: [() -> Void] = []
-    private var wait: Task<Void, Never>?
+    private let deferral: UpdateDeferral
 
-    private func presentWhenIdle(_ presentation: @escaping () -> Void) {
-        guard isBusy() || wait != nil else { presentation(); return }
-        presentations.append(presentation)
-        guard wait == nil else { return }
-        wait = Task { [weak self] in
-            while let self {
-                guard !Task.isCancelled else { return }
-                if !isBusy() {
-                    let ready = presentations
-                    presentations.removeAll()
-                    wait = nil
-                    for presentation in ready { presentation() }
-                    return
-                }
-                do { try await Task.sleep(for: .milliseconds(100)) }
-                catch { return }
+    init(hostBundle: Bundle, deferral: UpdateDeferral) {
+        self.deferral = deferral
+        super.init(hostBundle: hostBundle, delegate: nil)
+    }
+
+    private func installationReply(_ reply: @escaping (SPUUserUpdateChoice) -> Void) -> (SPUUserUpdateChoice) -> Void {
+        { [deferral] choice in
+            if choice == .install {
+                deferral.present { reply(choice) }
+            } else {
+                reply(choice)
             }
         }
     }
 
     override func showUpdateFound(with item: SUAppcastItem, state: SPUUserUpdateState, reply: @escaping (SPUUserUpdateChoice) -> Void) {
-        presentWhenIdle { super.showUpdateFound(with: item, state: state, reply: reply) }
+        deferral.present { super.showUpdateFound(with: item, state: state, reply: self.installationReply(reply)) }
     }
 
     override func showUpdateReleaseNotes(with downloadData: SPUDownloadData) {
-        presentWhenIdle { super.showUpdateReleaseNotes(with: downloadData) }
+        deferral.present { super.showUpdateReleaseNotes(with: downloadData) }
     }
 
     override func showUpdateReleaseNotesFailedToDownloadWithError(_ error: any Error) {
-        presentWhenIdle { super.showUpdateReleaseNotesFailedToDownloadWithError(error) }
+        deferral.present { super.showUpdateReleaseNotesFailedToDownloadWithError(error) }
     }
 
     override func showUpdateNotFoundWithError(_ error: any Error, acknowledgement: @escaping () -> Void) {
-        presentWhenIdle { super.showUpdateNotFoundWithError(error, acknowledgement: acknowledgement) }
+        deferral.present { super.showUpdateNotFoundWithError(error, acknowledgement: acknowledgement) }
     }
 
     override func showUpdaterError(_ error: any Error, acknowledgement: @escaping () -> Void) {
-        presentWhenIdle { super.showUpdaterError(error, acknowledgement: acknowledgement) }
+        deferral.discardUpdate()
+        deferral.present { super.showUpdaterError(error, acknowledgement: acknowledgement) }
     }
 
     override func showReady(toInstallAndRelaunch reply: @escaping (SPUUserUpdateChoice) -> Void) {
-        presentWhenIdle { super.showReady(toInstallAndRelaunch: reply) }
+        deferral.present { super.showReady(toInstallAndRelaunch: self.installationReply(reply)) }
     }
 
     override func dismissUpdateInstallation() {
-        wait?.cancel()
-        wait = nil
-        presentations.removeAll()
+        deferral.discardUpdate()
         super.dismissUpdateInstallation()
     }
 }

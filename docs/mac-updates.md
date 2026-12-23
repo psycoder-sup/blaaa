@@ -30,3 +30,13 @@ For subsequent builds, pass the previous signed appcast path instead of `first`.
 Publish the same DMG bytes at the enclosure URL under `https://psycoder.dev/blaaa/` before replacing `appcast.xml`. Check the public artifact's hash against the local final image. Subsequent edits to the feed or release notes require regenerating and signing it.
 
 Sparkle reference. [Setup and signing](https://sparkle-project.org/documentation/), [publishing updates](https://sparkle-project.org/documentation/publishing/), [update settings](https://sparkle-project.org/documentation/customization/).
+
+## Verify failure and deferral paths without opening the app
+
+Use the Sparkle artifact from the pinned SwiftPM build.
+
+```sh
+python3 Tests/UpdaterHeadless/run.py "$swift_scratch/artifacts/sparkle/Sparkle"
+```
+
+The probe uses a console driver with Sparkle, a loopback feed, a temporary signing key, and a non-browsable read-only DMG. It checks transport failure, HTTP 404, recovery to a signed feed, cancel, decline, and the read-only diagnostic. A separate test drives Blaaa's deferral code with injected activity and a manual scheduler. The tests do not open Blaaa, display an alert, or install an update.
