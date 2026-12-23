@@ -10,32 +10,44 @@ final class SpectrumMeter: @unchecked Sendable {
     var snapshot: BandSnapshot { lock.withLock { value } }
 
     func feed(_ buffer: AVAudioPCMBuffer) {
-        guard buffer.frameLength > 0, buffer.format.sampleRate > 0, lock.try() else { return }
+        guard buffer.frameLength > 0, buffer.format.channelCount > 0, buffer.format.sampleRate > 0, lock.try() else { return }
         guard !pending else { lock.unlock(); return }
         pending = true
         lock.unlock()
         let count = min(2048, Int(buffer.frameLength))
-        let stride = buffer.stride
         let rate = buffer.format.sampleRate
         // Own the samples before returning the reusable tap buffer.
-        let samples: [Double]
-        if let channels = buffer.floatChannelData {
-            samples = (0..<count).map { Double(channels[0][$0 * stride]) }
-        } else if let channels = buffer.int16ChannelData {
-            samples = (0..<count).map { Double(channels[0][$0 * stride]) / 32768 }
-        } else if let channels = buffer.int32ChannelData {
-            samples = (0..<count).map { Double(channels[0][$0 * stride]) / 2147483648 }
+        let channels: [[Double]]
+        if let input = buffer.floatChannelData {
+            channels = Self.copyChannels(input, buffer, count: count) { Double($0) }
+        } else if let input = buffer.int16ChannelData {
+            channels = Self.copyChannels(input, buffer, count: count) { Double($0) / 32768 }
+        } else if let input = buffer.int32ChannelData {
+            channels = Self.copyChannels(input, buffer, count: count) { Double($0) / 2147483648 }
         } else {
             lock.withLock { pending = false }
             return
         }
         queue.async { [self] in
-            let measured = Self.measure(samples, sampleRate: rate)
+            var measured = Self.measure(channels[0], sampleRate: rate)
+            for channel in channels.dropFirst() {
+                let channelBands = Self.measure(channel, sampleRate: rate)
+                for lane in measured.indices { measured[lane] = max(measured[lane], channelBands[lane]) }
+            }
             for lane in 0..<7 {
                 let coefficient = measured[lane] > previous[lane] ? 0.7 : 0.22
                 previous[lane] += coefficient * (measured[lane] - previous[lane])
             }
             lock.withLock { value = BandSnapshot(previous); pending = false }
+        }
+    }
+
+    private static func copyChannels<Sample>(_ input: UnsafePointer<UnsafeMutablePointer<Sample>>,
+                                             _ buffer: AVAudioPCMBuffer, count: Int,
+                                             convert: (Sample) -> Double) -> [[Double]] {
+        let stride = buffer.stride
+        return (0..<Int(buffer.format.channelCount)).map { channel in
+            (0..<count).map { convert(input[channel][$0 * stride]) }
         }
     }
 

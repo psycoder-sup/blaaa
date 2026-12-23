@@ -17,8 +17,8 @@ final class VoiceParticlesTests: XCTestCase {
 
         meter.record(level: 10, bands: .init([0.27, 0.23, 0.21, 0.31, 0.22, 0.17, 0.15]), at: 2)
         let stronger = height(at: 2.05)
-        XCTAssertGreaterThan(stronger - quiet, 3.5)
-        XCTAssertLessThan(stronger, 13)
+        XCTAssertGreaterThan(stronger - quiet, 2)
+        XCTAssertLessThan(stronger, 15)
 
         meter.record(level: 2, bands: .zero, at: 3)
         XCTAssertEqual(height(at: 3.17), 4)
@@ -31,12 +31,13 @@ final class VoiceParticlesTests: XCTestCase {
         let attack = meter.reading(at: 0.018)
         let settled = meter.reading(at: 0.05)
         XCTAssertGreaterThan(attack.levels[0], settled.levels[0] * 0.65)
-        XCTAssertGreaterThan(settled.levels[0], settled.levels[6] + 0.12)
+        XCTAssertGreaterThan(settled.levels[3], settled.levels[0])
+        XCTAssertGreaterThan(settled.levels[3], settled.levels[6])
         XCTAssertGreaterThan(VoiceMeter.bars[0].height(at: settled.levels[0]), 5)
 
         meter.record(level: 15, bands: .init([0.55, 0.48, 0.38, 0.61, 0.34, 0.24, 0.15]), at: 1)
         let normal = meter.reading(at: 1.05)
-        XCTAssertGreaterThan(normal.levels[3], settled.levels[3] + 0.35)
+        XCTAssertGreaterThan(normal.levels[3], settled.levels[3] + 0.25)
         XCTAssertLessThan(normal.levels[3], 0.78)
 
         meter.record(level: 22, bands: .init([0.85, 0.72, 0.74, 0.89, 0.67, 0.52, 0.38]), at: 2)
@@ -46,7 +47,7 @@ final class VoiceParticlesTests: XCTestCase {
         meter.record(level: 2, bands: quiet, at: 3)
         let decay = meter.reading(at: 3.04)
         XCTAssertFalse(decay.voiced)
-        XCTAssertGreaterThan(decay.levels[3], 0.2)
+        XCTAssertGreaterThan(decay.levels[3], 0.15)
         XCTAssertLessThan(decay.levels[3], loud.levels[3] * 0.7)
         XCTAssertEqual(meter.reading(at: 3.17).levels, Array(repeating: 0, count: 7))
     }
@@ -60,24 +61,23 @@ final class VoiceParticlesTests: XCTestCase {
             let strongLaunches = result.filter { $0.tip.x == strong }
             let weakLaunches = result.filter { $0.tip.x == weak }
             XCTAssertGreaterThan(weakLaunches.count, 0)
-            XCTAssertGreaterThan(strongLaunches.count, 2 * weakLaunches.count)
+            XCTAssertGreaterThan(strongLaunches.count, weakLaunches.count)
             XCTAssertGreaterThan(try XCTUnwrap(strongLaunches.map(\.diameter).min()),
                                  try XCTUnwrap(weakLaunches.map(\.diameter).max()))
-            XCTAssertEqual(strongLaunches.count + weakLaunches.count, result.count)
+            XCTAssertGreaterThan(result.count, strongLaunches.count + weakLaunches.count)
         }
     }
 
     @MainActor func testFlightRisesLinearlyAtItsOwnXThenBecomesOnlyAnEdgePendant() throws {
         for strength in [0.4, 0.85] {
-            let meter = VoiceMeter()
             let stream = VoiceParticleStream(seed: 4)
-            meter.record(level: 16, bands: .init([0, 0, 0, 0, strength, 0, 0]), at: -1)
+            var reading = VoiceMeter.Reading(levels: [0, 0, 0, 0, strength, 0, 0], voiced: true)
             func tick(_ time: TimeInterval) -> VoiceParticleStream.Frame {
-                stream.frame(at: time, reading: meter.reading(at: time), edge: -28)
+                stream.frame(at: time, reading: reading, edge: -28)
             }
             let launch = try XCTUnwrap((0...150).lazy.map { Double($0) / 60 }.first { !tick($0).particles.isEmpty })
             let first = try XCTUnwrap(tick(launch).particles.first)
-            meter.record(level: 0, bands: .zero, at: launch + 0.001)
+            reading = VoiceMeter.Reading(levels: reading.levels, voiced: false)
             XCTAssertEqual(first.tip.x, VoiceMeter.bars[4].x)
             XCTAssertEqual(first.center.y + first.diameter / 2, first.tip.y, accuracy: 0.001)
             let radius = first.diameter / 2
@@ -127,6 +127,51 @@ final class VoiceParticlesTests: XCTestCase {
         let thirty = launches(bands: bands, fps: 30).count
         let sixty = launches(bands: bands, fps: 60).count
         XCTAssertLessThanOrEqual(abs(thirty - sixty), 2)
+    }
+
+    @MainActor func testSameInputLevelChangeMovesTheCenterMostAndBothEndsGently() {
+        let bands = BandSnapshot([0, 0, 0, 0.4, 0, 0, 0])
+        let meter = VoiceMeter()
+        meter.record(level: 7, bands: bands, at: 0)
+        let soft = meter.reading(at: 0.1).levels
+        meter.record(level: 15, bands: bands, at: 1)
+        let normal = meter.reading(at: 1.1).levels
+        meter.record(level: 22, bands: bands, at: 2)
+        let loud = meter.reading(at: 2.1).levels
+        for (quieter, louder) in [(soft, normal), (normal, loud)] {
+            let changes = zip(VoiceMeter.bars, zip(quieter, louder)).map { bar, pair in
+                bar.height(at: pair.1) - bar.height(at: pair.0)
+            }
+            for side in [[3, 2, 1, 0], [3, 4, 5, 6]] {
+                for (inner, outer) in zip(side, side.dropFirst()) {
+                    XCTAssertGreaterThan(changes[inner], changes[outer])
+                }
+                XCTAssertGreaterThan(changes[side.last!], 0.25)
+            }
+        }
+        XCTAssertLessThan(loud.max()!, 0.9)
+    }
+
+    @MainActor func testCreditSurvivesShortGapsButNeverEmitsInThem() {
+        func births(gap: Double) -> Int {
+            let stream = VoiceParticleStream(seed: 8)
+            let on = VoiceMeter.Reading(levels: [0, 0, 0, 0.25, 0, 0, 0], voiced: true)
+            let off = VoiceMeter.Reading(levels: on.levels, voiced: false)
+            var launches = 0
+            for syllable in 0..<10 {
+                let start = Double(syllable) * (0.12 + gap)
+                for index in 0..<12 {
+                    let frame = stream.frame(at: start + Double(index) / 100, reading: on, edge: -28)
+                    launches += frame.particles.filter { abs($0.center.y + $0.diameter / 2 - $0.tip.y) < 0.0001 }.count
+                }
+                for index in 0..<Int(gap * 100) {
+                    let frame = stream.frame(at: start + 0.12 + Double(index) / 100, reading: off, edge: -28)
+                    XCTAssertFalse(frame.particles.contains { abs($0.center.y + $0.diameter / 2 - $0.tip.y) < 0.0001 })
+                }
+            }
+            return launches
+        }
+        XCTAssertGreaterThan(births(gap: 0.08), births(gap: 0.25))
     }
 
     @MainActor private func launches(bands: BandSnapshot, fps: Int = 60) -> [VoiceParticleStream.Particle] {

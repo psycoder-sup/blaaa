@@ -4,6 +4,15 @@ import Combine
 import OptionTalkCore
 import SwiftUI
 
+extension SessionMachine.Phase {
+    var showsDictationIndicator: Bool {
+        switch self {
+        case .preparing, .recording: return true
+        case .idle, .processing: return false
+        }
+    }
+}
+
 final class OverlayPanel: NSPanel {
     struct Layout: Equatable {
         let chip: CGRect
@@ -104,6 +113,12 @@ final class OverlayPanel: NSPanel {
     }
 
     func fitOnScreen() {
+        guard model.machine.phase.showsDictationIndicator || notice != nil else {
+            updateVisibility()
+            voiceMeter = nil
+            signal = nil
+            return
+        }
         guard let primary = NSScreen.screens.first else { return }
         let reduceMotion = shouldReduceMotion()
         let preferredScreen = NSScreen.screens.first { $0.panelDisplayID == sessionDisplay }
@@ -139,13 +154,7 @@ final class OverlayPanel: NSPanel {
         let reserved = CompactPanelLayout(anchor: position, visible: visible, showsPreview: true)
         let maxWidth = reserved.preview?.width ?? 0
         let previewChanged = model.recording && preview.update(model.preview, maximumWidth: maxWidth)
-        let previewSize: CGSize?
-        if case .processing = model.machine.phase {
-            previewSize = compactLayout?.preview?.size
-        } else {
-            previewSize = model.showsLivePreview ? preview.size : nil
-        }
-        let compact = Layout(placement: reserved, previewSize: previewSize,
+        let compact = Layout(placement: reserved, previewSize: model.showsLivePreview ? preview.size : nil,
                              showsSignal: animatesListening && model.showsLivePreview)
         if compact.showsSignal {
             if signal == nil { signal = VoiceParticleStream() }
@@ -186,11 +195,11 @@ final class OverlayPanel: NSPanel {
     private func hideClipboardNotice() {
         notice = nil
         // Keep the notice in place while the window fades, then rebuild on the next fit.
-        updateVisibility()
+        updateVisibility(fadesNotice: true)
     }
 
-    private func updateVisibility() {
-        let show = model.machine.phase != .idle || notice != nil
+    private func updateVisibility(fadesNotice: Bool = false) {
+        let show = model.machine.phase.showsDictationIndicator || notice != nil
         guard show != presented else { return }
         presented = show
         visibilityRevision += 1
@@ -200,7 +209,7 @@ final class OverlayPanel: NSPanel {
             alphaValue = reduceMotion ? 1 : 0
             orderFrontRegardless()
         }
-        if reduceMotion {
+        if reduceMotion || (!show && !fadesNotice) {
             alphaValue = show ? 1 : 0
             if !show { orderOut(nil) }
             return
