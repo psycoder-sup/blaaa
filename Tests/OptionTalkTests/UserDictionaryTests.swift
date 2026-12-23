@@ -152,10 +152,15 @@ final class DictionaryExperienceTests: XCTestCase {
         model.holdButton(true)
         try await wait { model.recording }
         XCTAssertEqual(model.preview, "원래 미리보기")
+        XCTAssertTrue(model.machine.phase.showsDictationIndicator)
         XCTAssertEqual(captures, 0)
         candidate = releaseTarget
         model.holdButton(false)
         XCTAssertEqual(captures, 1)
+        XCTAssertTrue(model.busy)
+        XCTAssertFalse(model.machine.phase.showsDictationIndicator)
+        XCTAssertNil(model.finalTranscript)
+        XCTAssertTrue(releaseTarget.insertions.isEmpty)
         candidate = previousTarget
         speech.readyToFinish = true
         try await wait { !model.busy }
@@ -188,6 +193,7 @@ final class DictionaryExperienceTests: XCTestCase {
         XCTAssertEqual(settings.navigation.destination.section, .dictation)
         model.openDictionary?(.selectAlias(transcript.id))
         XCTAssertTrue(settings.navigation.showsDictionary)
+        XCTAssertFalse(model.machine.phase.showsDictationIndicator)
         XCTAssertFalse(settings.navigation.canGoForward)
         XCTAssertEqual(settings.dictionaryEditor.draft?.transcriptID, transcript.id)
         settings.dictionaryEditor.draft?.pendingAlias = "데모킷"
@@ -219,6 +225,10 @@ final class DictionaryExperienceTests: XCTestCase {
         XCTAssertNil(model.finalTranscript)
         model.holdButton(false)
         try await wait { speech.finishes == 2 }
+        XCTAssertFalse(model.machine.phase.showsDictationIndicator)
+        let presentationCount = presentations.count
+        model.openDictionary?(.browse)
+        XCTAssertEqual(presentations.count, presentationCount)
         model.cancel()
         speech.readyToFinish = true
         XCTAssertFalse(model.busy)
