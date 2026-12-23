@@ -8,7 +8,7 @@
 <key>CFBundleIconFile</key><string>Blaaa.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>1.0.0</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleVersion</key><string>11</string>
 <key>LSMinimumSystemVersion</key><string>27.0</string>
 <key>LSUIElement</key><true/>
 <key>NSMicrophoneUsageDescription</key><string>선택한 Option 키를 누르는 동안만 음성을 받아 기기에서 텍스트로 변환합니다.</string>
