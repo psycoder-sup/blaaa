@@ -113,7 +113,7 @@ else
 fi
 
 filename="Blaaa-$version-$build-macos-arm64$suffix.zip"
-ditto -c -k --keepParent "$app" "$work/$filename"
+ditto -c -k --norsrc --noextattr --noacl --keepParent "$app" "$work/$filename"
 unpack_app "$work/$filename" "$work/extracted"
 app="$work/extracted/Blaaa.app"
 verify_app "$app"
