@@ -55,6 +55,14 @@ struct OverlayView: View {
     }
 
     var body: some View {
+        if showsClipboardNotice || model.machine.phase.showsDictationIndicator {
+            indicator
+        } else {
+            Color.clear.frame(width: size.width, height: size.height)
+        }
+    }
+
+    private var indicator: some View {
         panelContent.overlay {
             if !showsClipboardNotice, let layout = compactLayout {
                 let activeMeter = model.recording && !reduceMotion ? voiceMeter : nil
