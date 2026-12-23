@@ -18,6 +18,10 @@ class BuildScriptSafetyTests(unittest.TestCase):
             (self.root / folder).mkdir(parents=True)
         shutil.copyfile(ROOT / "scripts/build.sh", self.root / "scripts/build.sh")
         (self.root / "Resources/Info.plist").write_text("test plist")
+        (self.root / "Package.resolved").write_text("test lockfile")
+        embedder = self.root / "scripts/sparkle-bundle.sh"
+        embedder.write_text('#!/bin/sh\nmkdir -p "$2/Contents/Frameworks/Sparkle.framework"\n')
+        embedder.chmod(0o755)
         self.icon = self.root / "Resources/Blaaa.icns"
         self.icon.write_bytes(b"test icon")
         for language in ("en", "ko"):
@@ -59,6 +63,9 @@ class BuildScriptSafetyTests(unittest.TestCase):
         self.assertEqual(built.returncode, 0, built.stderr)
         bundle = self.root / "build/Blaaa.app"
         self.assertEqual((bundle / "Contents/MacOS/OptionTalk").read_text(), "new executable")
+        self.assertTrue((bundle / "Contents/Frameworks/Sparkle.framework").is_dir())
+        for locale in ("en", "ko"):
+            self.assertEqual((bundle / f"Contents/Resources/{locale}.lproj/Updates.strings").read_text(), locale)
         resolved = self.run_build("--app-path")
         self.assertEqual(resolved.returncode, 0, resolved.stderr)
         self.assertEqual(resolved.stdout.strip(), str(bundle))

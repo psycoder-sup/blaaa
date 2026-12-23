@@ -6,6 +6,7 @@ struct SettingsView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var navigation: SettingsNavigation
     let companion: CompanionControls
+    let updates: AppUpdater?
     let hold: (Bool) -> Void
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var contrast
@@ -235,6 +236,10 @@ struct SettingsView: View {
         case .dictionary: dictionarySettings
         case .permissions: permissions
         case .companion: companionSettings
+        case .updates:
+            if let updates {
+                group { UpdateSettingsView(updater: updates, dictationInProgress: model.busy).padding(14) }
+            }
         }
     }
 

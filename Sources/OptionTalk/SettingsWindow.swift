@@ -5,7 +5,7 @@ import SwiftUI
     let window: NSWindow
     let navigation = SettingsNavigation()
 
-    init(model: AppModel, companion: CompanionControls, hold: @escaping (Bool) -> Void) {
+    init(model: AppModel, companion: CompanionControls, updates: AppUpdater? = nil, hold: @escaping (Bool) -> Void) {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 822, height: 690),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                           backing: .buffered, defer: false)
@@ -16,7 +16,7 @@ import SwiftUI
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
         let host = NSHostingView(rootView: SettingsView(model: model, navigation: navigation,
-                                                      companion: companion, hold: hold))
+                                                      companion: companion, updates: updates, hold: hold))
         host.sizingOptions = []
         let content = NSView(frame: NSRect(origin: .zero, size: window.frame.size))
         host.frame = content.bounds
@@ -36,7 +36,7 @@ import SwiftUI
 }
 
 enum SettingsSection: String, CaseIterable {
-    case dictation, models, dictionary, permissions, companion
+    case dictation, models, dictionary, permissions, companion, updates
 
     var titleKey: String { "settings.\(rawValue)" }
     var title: String { L10n.text(titleKey) }
@@ -48,6 +48,7 @@ enum SettingsSection: String, CaseIterable {
         case .dictionary: return "character.book.closed"
         case .permissions: return "hand.raised"
         case .companion: return "iphone"
+        case .updates: return "arrow.trianglehead.clockwise.rotate.90"
         }
     }
 }

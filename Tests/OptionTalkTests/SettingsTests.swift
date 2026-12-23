@@ -89,8 +89,11 @@ import XCTest
             delegate.model.shutdown()
         }
         let menu = try XCTUnwrap(delegate.statusItem.menu)
-        let menuTitles = ["menu.settings", "settings.dictionary", "testField.title", "settings.companion", "", "menu.quit"]
-        XCTAssertEqual(menu.items.map(\.title), menuTitles.map { $0.isEmpty ? "" : L10n.text($0) })
+        XCTAssertEqual(menu.items.map(\.title), [L10n.text("menu.settings"), UpdateText.string("Check for Updates…"),
+                                              L10n.text("settings.dictionary"), L10n.text("testField.title"),
+                                              L10n.text("settings.companion"), "", L10n.text("menu.quit")])
+        let updateItem = try XCTUnwrap(menu.items.first { $0.title == UpdateText.string("Check for Updates…") })
+        XCTAssertFalse(delegate.validateMenuItem(updateItem), "Unconfigured builds cannot check for updates")
         XCTAssertNil(delegate.settingsWindow)
         let settingsItem = try XCTUnwrap(menu.items.first)
         XCTAssertTrue(app.sendAction(try XCTUnwrap(settingsItem.action), to: settingsItem.target, from: settingsItem))

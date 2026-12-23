@@ -316,7 +316,7 @@ extension NSPasteboard: InsertionPasteboard {}
 
 /// Coordinates temporary clipboard ownership across the two Blaaa dictation paths.
 @MainActor enum ClipboardPaste {
-    private static var busy = false
+    private(set) static var busy = false
 
     struct Fallback {
         let changeAtRelease: Int

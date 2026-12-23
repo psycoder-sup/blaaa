@@ -4,8 +4,12 @@ import Combine
 import OptionTalkCore
 import BlaaaCompanionLink
 
-@MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+@MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation {
     let model: AppModel
+    private lazy var updates = AppUpdater { [weak self] in self?.isUpdateBlocked == true }
+    private var isUpdateBlocked: Bool {
+        model.busy || model.pronunciation.isActive || companion.hasPendingInsertion || ClipboardPaste.busy
+    }
     private(set) var settingsWindow: SettingsWindow?
     private var previousDictationApp: NSRunningApplication?
     private var returnsToTestField = false
@@ -94,6 +98,7 @@ import BlaaaCompanionLink
             Task { exit(await CompanionControlsFixtureCheck.run(self) ? 0 : 1) }
             return
         }
+        updates.start()
         model.launch()
         companionSubscription = model.$machine.map { $0.phase != .idle }.removeDuplicates().sink { [weak self] busy in
             if busy { self?.companion.invalidateCaret() }
@@ -112,6 +117,8 @@ import BlaaaCompanionLink
             }
         let menu = NSMenu()
         menu.addItem(withTitle: L10n.text("menu.settings"), action: #selector(showSettings), keyEquivalent: ",")
+        let check = menu.addItem(withTitle: UpdateText.string("Check for Updates…"), action: #selector(checkForUpdates), keyEquivalent: "")
+        check.setAccessibilityIdentifier("BlaaaCheckForUpdates")
         installApplicationMenu()
         configureDictionaryAccess(in: menu)
         menu.addItem(withTitle: L10n.text("testField.title"), action: #selector(showTest), keyEquivalent: "")
@@ -147,6 +154,17 @@ import BlaaaCompanionLink
         NSApp.mainMenu = mainMenu
     }
 
+    @objc private func checkForUpdates() { updates.check() }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        guard item.action == #selector(checkForUpdates) else { return true }
+        return updates.canCheck && !isUpdateBlocked
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        updates.deferTerminationIfNeeded() ? .terminateLater : .terminateNow
+    }
+
     @objc func showSettings() { presentSettings() }
 
     func presentSettings(_ section: SettingsSection? = nil) {
@@ -156,7 +174,7 @@ import BlaaaCompanionLink
                 .publisher(for: NSWorkspace.didActivateApplicationNotification)
                 .receive(on: RunLoop.main)
                 .sink { [weak self] _ in self?.rememberDictationTarget() }
-            settingsWindow = SettingsWindow(model: model, companion: companionControls(inTestWindow: false)) { [weak self] down in
+            settingsWindow = SettingsWindow(model: model, companion: companionControls(inTestWindow: false), updates: updates) { [weak self] down in
                 self?.holdFromSettings(down)
             }
         }

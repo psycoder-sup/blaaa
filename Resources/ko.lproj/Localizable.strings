@@ -285,3 +285,5 @@
 "transcript.last.search" = "텍스트 복사 사전에 추가";
 "transcript.showCorrected" = "수정본 보기";
 "transcript.showOriginal" = "원문 보기";
+"settings.updates" = "소프트웨어 업데이트";
+"settings.updates.search" = "업데이트 자동 확인 설치";

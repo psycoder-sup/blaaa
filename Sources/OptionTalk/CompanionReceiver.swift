@@ -41,6 +41,9 @@ import Network
     @Published private(set) var rememberStatus = ""
     private(set) var pairingCode: PairingCode?
     var enabled: Bool { listener != nil }
+    var hasPendingInsertion: Bool {
+        pasteTask != nil || releaseDeadline.map { ContinuousClock.now < $0 } == true
+    }
     var hasRememberedPhone: Bool { remembered != nil }
 
     init(captureCaret: @escaping @MainActor () -> CompanionTestEditor.Caret? = { nil },

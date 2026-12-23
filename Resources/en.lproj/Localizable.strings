@@ -285,3 +285,5 @@
 "transcript.last.search" = "last transcript copy text add to dictionary";
 "transcript.showCorrected" = "Show Corrected Text";
 "transcript.showOriginal" = "Show Original";
+"settings.updates" = "Software Update";
+"settings.updates.search" = "update updates automatic check install";
