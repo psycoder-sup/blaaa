@@ -3,6 +3,27 @@ import CoreGraphics
 import XCTest
 
 final class VoiceParticlesTests: XCTestCase {
+    @MainActor func testQuietLevelChangesMoveTheVisibleCenterBar() {
+        let meter = VoiceMeter()
+        let center = VoiceMeter.bars[3]
+        func height(at time: TimeInterval) -> CGFloat {
+            center.height(at: meter.reading(at: time).levels[3])
+        }
+
+        XCTAssertEqual(height(at: 0), 4)
+        meter.record(level: 7, bands: .init([0.16, 0.11, 0.09, 0.20, 0.1, 0.06, 0.04]), at: 1)
+        let quiet = height(at: 1.05)
+        XCTAssertGreaterThan(quiet, 7)
+
+        meter.record(level: 10, bands: .init([0.27, 0.23, 0.21, 0.31, 0.22, 0.17, 0.15]), at: 2)
+        let stronger = height(at: 2.05)
+        XCTAssertGreaterThan(stronger - quiet, 3.5)
+        XCTAssertLessThan(stronger, 13)
+
+        meter.record(level: 2, bands: .zero, at: 3)
+        XCTAssertEqual(height(at: 3.17), 4)
+    }
+
     @MainActor func testQuietSpeechIsVisibleAndNormalSpeechLeavesHeadroom() {
         let meter = VoiceMeter()
         let quiet = BandSnapshot([0.34, 0.28, 0.23, 0.18, 0.13, 0.10, 0.08])

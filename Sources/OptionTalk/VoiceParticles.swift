@@ -5,7 +5,11 @@ import SwiftUI
         let x: CGFloat
         let growth: CGFloat
 
-        func height(at level: CGFloat) -> CGFloat { 4 + growth * level }
+        func height(at level: CGFloat) -> CGFloat {
+            let headroom = 1 - level
+            let displayLevel = level * (1 + 2 * headroom * headroom)
+            return 4 + growth * displayLevel
+        }
     }
 
     static let bars = [7, 11, 14, 15, 14, 11, 7].enumerated().map { index, growth in
