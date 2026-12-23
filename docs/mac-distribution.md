@@ -1,6 +1,6 @@
 # Blaaa Mac 배포
 
-Apple Silicon Mac의 macOS 27.0 이상용 DMG입니다. `Resources/Info.plist`의 버전이 `1.0.0 (1)`일 때 웹사이트 파일명은 `Blaaa-1.0.0-1-macos-arm64.dmg`입니다. 지원 Mac은 [Apple 호환성 목록](https://support.apple.com/en-us/127255)에서 확인합니다.
+Apple Silicon Mac의 macOS 27.0 이상용 DMG입니다. 파일명은 `Resources/Info.plist`의 버전과 빌드 번호를 사용합니다. 예를 들어 `1.0.0 (13)`의 웹사이트 파일명은 `Blaaa-1.0.0-13-macos-arm64.dmg`입니다. 지원 Mac은 [Apple 호환성 목록](https://support.apple.com/en-us/127255)에서 확인합니다.
 
 ## DMG 만들기
 
@@ -25,7 +25,7 @@ BLAAA_DEVELOPER_ID=YOUR_DEVELOPER_ID_SHA1 ./scripts/release-mac.sh prepare build
 별도로 승인된 공증 절차에서 `-notary-input.dmg`를 제출합니다. Apple 공증 서비스 인증에는 App Store Connect API 키 또는 Apple 계정의 앱 암호 기반 인증이 필요합니다. 결과가 `Accepted`이고 로그를 확인한 뒤 같은 DMG를 최종화 명령에 넘깁니다. 스크립트는 사본에 티켓을 붙이고 DMG의 서명과 Gatekeeper 판정을 확인합니다. 읽기 전용으로 마운트하고 격리 경로에 복사한 앱의 서명까지 확인한 뒤 최종 DMG와 SHA-256을 출력합니다. [Apple 공증 절차](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow/)
 
 ```sh
-./scripts/release-mac.sh finalize build/mac-release build/mac-release/Blaaa-1.0.0-1-macos-arm64-notary-input.dmg
+./scripts/release-mac.sh finalize build/mac-release build/mac-release/Blaaa-1.0.0-13-macos-arm64-notary-input.dmg
 ```
 
 macOS 27의 깨끗한 VM이나 별도 테스트 Mac에서 최종 DMG를 브라우저로 내려받고 아래 설치 절차대로 진행합니다. 첫 실행이 Gatekeeper를 통과하는지 확인합니다. 권한을 부여한 뒤 Apple 음성 모델 준비, 물리 Option 키 녹음, 전용 필드 입력을 확인합니다. Nano 다운로드와 받아쓰기도 확인합니다.
