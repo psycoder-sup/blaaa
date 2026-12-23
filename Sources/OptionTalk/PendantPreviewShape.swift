@@ -1,7 +1,6 @@
 import SwiftUI
 
 struct Pendant {
-    let lane: Int
     let x: CGFloat
     let radius: CGFloat
     let centerDepth: CGFloat

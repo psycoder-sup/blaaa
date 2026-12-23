@@ -34,17 +34,11 @@ struct OverlayView: View {
         self.forceReduceMotion = forceReduceMotion
     }
 
-    private var recordingColors: (ring: Color, dots: Color) {
+    private var recordingRing: Color {
         if colorScheme == .dark {
-            return (
-                Color(red: 1, green: 100.0 / 255, blue: 110.0 / 255),
-                Color(red: 1, green: 179.0 / 255, blue: 184.0 / 255)
-            )
+            return Color(red: 1, green: 100.0 / 255, blue: 110.0 / 255)
         }
-        return (
-            Color(red: 209.0 / 255, green: 41.0 / 255, blue: 68.0 / 255),
-            Color(red: 173.0 / 255, green: 32.0 / 255, blue: 56.0 / 255)
-        )
+        return Color(red: 209.0 / 255, green: 41.0 / 255, blue: 68.0 / 255)
     }
 
     private var chipState: String {
@@ -66,11 +60,10 @@ struct OverlayView: View {
                 let activeMeter = model.recording && !reduceMotion ? voiceMeter : nil
                 let activeSignal = model.showsLivePreview && layout.signalTarget != nil ? signal : nil
                 VoiceMeterCanvas(meter: activeMeter, stream: activeSignal,
-                                 barColor: model.recording ? recordingColors.dots : .primary,
                                  origin: CGPoint(x: layout.chip.midX - layout.frame.minX,
                                                  y: layout.frame.maxY - layout.chip.midY),
-                                 absorptions: fadeEnd == nil ? [] : layout.absorptions, scroll: preview.transcript.scroll,
-                                 previewBottom: layout.preview.map { layout.chip.midY - $0.minY },
+                                 target: layout.signalTarget.map(layout.relativeToChip),
+                                 scroll: preview.transcript.scroll,
                                  panelRect: layout.preview.map { CGRect(x: $0.minX - layout.frame.minX,
                                      y: layout.frame.maxY - $0.maxY, width: $0.width, height: $0.height) })
                     .allowsHitTesting(false)
@@ -136,7 +129,7 @@ struct OverlayView: View {
             .overlay {
                 if model.recording {
                     Capsule(style: .circular)
-                        .strokeBorder(recordingColors.ring, lineWidth: 1.5)
+                        .strokeBorder(recordingRing, lineWidth: 1.5)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }

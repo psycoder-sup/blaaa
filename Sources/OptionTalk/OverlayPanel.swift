@@ -10,7 +10,6 @@ final class OverlayPanel: NSPanel {
         let preview: CGRect?
         let frame: CGRect
         let signalTarget: CGPoint?
-        let absorptions: [VoiceMeterCanvas.Absorption]
 
         init(placement: CompactPanelLayout, content transcript: OverlayPreview, previewSize: CGSize?, showsSignal: Bool) {
             let chip = placement.chip
@@ -24,17 +23,8 @@ final class OverlayPanel: NSPanel {
             }
             if showsSignal, let preview, let point = transcript.insertionPoint {
                 signalTarget = CGPoint(x: preview.minX + point.x, y: preview.maxY - point.y)
-                let rowIndices = Dictionary(uniqueKeysWithValues: transcript.transcript.rows.enumerated().map { ($1.id, $0) })
-                absorptions = transcript.transcript.glyphs.compactMap { glyph in
-                    guard let index = rowIndices[glyph.row], glyph.bounds.upperBound > glyph.bounds.lowerBound else { return nil }
-                    let x = OverlayPreview.horizontalPadding / 2 + (glyph.bounds.lowerBound + glyph.bounds.upperBound) / 2
-                    return .init(point: CGPoint(x: preview.minX + x - chip.midX,
-                                                y: chip.midY - preview.maxY + transcript.baseline(for: index)),
-                                 start: glyph.start)
-                }
             } else {
                 signalTarget = nil
-                absorptions = []
             }
             let padding = CompactPanelLayout.effectPadding
             frame = chip.union(preview ?? chip).insetBy(dx: -padding, dy: -padding)
@@ -102,8 +92,8 @@ final class OverlayPanel: NSPanel {
             sessionDisplay = (foregroundScreen() ?? NSScreen.screens.first)?.panelDisplayID
         }.store(in: &subscriptions)
         model.clipboardRecovered.sink { [weak self] in self?.showClipboardNotice() }.store(in: &subscriptions)
-        model.$inputBands.removeDuplicates().sink { [weak self] bands in
-            self?.voiceMeter?.record(bands: bands)
+        model.$inputLevel.removeDuplicates().combineLatest(model.$inputBands.removeDuplicates()).sink { [weak self] level, bands in
+            self?.voiceMeter?.record(level: level, bands: bands)
         }.store(in: &subscriptions)
         model.$machine.map(\.phase).removeDuplicates().combineLatest(model.$preview.removeDuplicates())
             .sink { [weak self] _ in self?.scheduleFit() }.store(in: &subscriptions)
@@ -148,8 +138,8 @@ final class OverlayPanel: NSPanel {
         let animatesListening = model.recording && !reduceMotion && notice == nil
         if animatesListening {
             if voiceMeter == nil {
-                voiceMeter = VoiceMeter(level: 0)
-                voiceMeter?.record(bands: model.inputBands)
+                voiceMeter = VoiceMeter()
+                voiceMeter?.record(level: model.inputLevel, bands: model.inputBands)
             }
         } else {
             voiceMeter = nil
@@ -165,10 +155,8 @@ final class OverlayPanel: NSPanel {
         }
         let compact = Layout(placement: reserved, content: preview, previewSize: previewSize,
                              showsSignal: animatesListening && model.showsLivePreview)
-        if compact.signalTarget != nil, let previewRect = compact.preview {
-            let target = CGPoint(x: compact.chip.midX, y: previewRect.minY)
+        if compact.signalTarget != nil {
             if signal == nil { signal = VoiceParticleStream() }
-            signal?.aim(at: compact.relativeToChip(target))
         } else {
             signal = nil
         }

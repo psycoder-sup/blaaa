@@ -193,34 +193,34 @@ final class OverlayPreviewTests: XCTestCase {
             try XCTUnwrap(image.representation(using: .png, properties: [:]))
                 .write(to: directory.appendingPathComponent(name + ".png"))
         }
-        func signalInk(_ image: NSBitmapImageRep, chip: CGRect) -> (upper: Double, lower: Double) {
+        func signalInk(_ image: NSBitmapImageRep, chip: CGRect) -> Double {
             let scale = CGFloat(image.pixelsWide) / image.size.width
             let center = chip.midX - panel.frame.minX
             let top = panel.frame.maxY - chip.maxY
-            var upper = 0.0
-            var lower = 0.0
             let left = max(0, Int((center - 32) * scale))
             let right = min(image.pixelsWide, Int((center + 32) * scale))
+            let firstRow = max(0, Int((top - 11) * scale))
+            let lastRow = max(firstRow, min(image.pixelsHigh, Int((top - 2) * scale)))
+            var ink = 0.0
             for x in left..<right {
-                for y in max(0, Int((top - 24) * scale))..<min(image.pixelsHigh, Int((top + 9) * scale)) {
+                for y in firstRow..<lastRow {
                     guard let color = image.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
-                          color.blueComponent > color.redComponent + 0.14,
-                          color.greenComponent > color.redComponent + 0.08 else { continue }
-                    let ink = (color.blueComponent - color.redComponent) * color.alphaComponent
-                    if CGFloat(y) / scale < top - 5 { upper += ink }
-                    if CGFloat(y) / scale > top + 2 { lower += ink }
+                          color.redComponent > 0.24 else { continue }
+                    ink += color.redComponent * color.alphaComponent
                 }
             }
-            return (upper, lower)
+            return ink
         }
 
         key(true)
         try await waitFor { model.recording && panel.isVisible }
         let anchor = try actualChip(in: panel)
         XCTAssertEqual(anchor.minY, screen.visibleFrame.minY + 18, accuracy: 0.01)
+        speech.inputLevel = 0
+        model.refreshInputLevel()
         let start = Date()
         var evidence: [String] = []
-        var energy: [(time: Double, upper: Double, lower: Double)] = []
+        var energy: [(time: Double, ink: Double)] = []
         let paragraph = "안녕하세요 여러분. 오늘 회의에서는 새 안건을 검토하고, 남은 일과 다음 주 일정을 함께 정하겠습니다."
         let first = "안녕하세요"
         var lastText = ""
@@ -230,13 +230,18 @@ final class OverlayPreviewTests: XCTestCase {
             let time = Date().timeIntervalSince(start)
             let level: Int
             switch time {
-            case 1.85..<1.98: level = 13
-            case 1.98..<2.23: level = 24
-            case 2.23..<2.33: level = 12
-            case 3.95..<4.25, 5.15..<5.60: level = 17
-            default: level = 2
+            case ..<0.55: level = 16
+            case ..<1.40: level = 0
+            case ..<2.80: level = 8
+            case ..<3.90: level = 15
+            case ..<5.00: level = 23
+            case ..<5.40: level = 0
+            case ..<5.56: level = 23
+            default: level = 0
             }
             speech.inputLevel = level
+            let strength = Double(level) / 24
+            speech.inputBands = BandSnapshot([0.9, 0.67, 0.82, 0.98, 0.71, 0.53, 0.39].map { $0 * strength })
             model.refreshInputLevel()
             let text: String
             switch time {
@@ -252,27 +257,32 @@ final class OverlayPreviewTests: XCTestCase {
             XCTAssertTrue(screen.visibleFrame.contains(panel.frame))
             let image = try bitmap()
             let ink = signalInk(image, chip: anchor)
-            energy.append((time, ink.upper, ink.lower))
+            energy.append((time, ink))
             if let directory {
                 let file = String(format: "signal-%03d.png", index)
                 try XCTUnwrap(image.representation(using: .png, properties: [:])).write(to: directory.appendingPathComponent(file))
-                evidence.append("\(file) \(time) \(panel.frame.minX) \(panel.frame.minY) \(panel.frame.width) \(panel.frame.height) \(level) \(ink.upper) \(ink.lower)")
+                evidence.append("\(file) \(time) \(panel.frame.minX) \(panel.frame.minY) \(panel.frame.width) \(panel.frame.height) \(level) \(ink)")
             }
         }
         if let directory {
             try evidence.joined(separator: "\n").write(to: directory.appendingPathComponent("signal-frames.txt"), atomically: true, encoding: .utf8)
         }
-        XCTAssertTrue(energy.filter { $0.time < 0.70 }.allSatisfy { $0.upper + $0.lower == 0 },
+        XCTAssertTrue(energy.filter { $0.time < 0.70 }.allSatisfy { $0.ink == 0 },
                       "The listening chip alone draws no particles")
-        XCTAssertTrue(energy.filter { (1.0..<4.10).contains($0.time) }.allSatisfy { $0.upper + $0.lower > 1 },
-                      "The visible preview keeps receiving particles while its text holds")
-        let quiet = energy.filter { (2.95..<3.85).contains($0.time) }
-        XCTAssertGreaterThan(Set(quiet.map { Int(($0.upper + $0.lower) * 10) }).count, 4,
-                             "The native panel must keep drawing different positions at a constant level")
+        XCTAssertTrue(energy.filter { (0.9..<1.4).contains($0.time) }.allSatisfy { $0.ink == 0 })
+        let quiet = energy.filter { (1.6..<2.8).contains($0.time) }.map(\.ink)
+        let loud = energy.filter { (4.2..<5.0).contains($0.time) }.map(\.ink)
+        let quietAverage = quiet.reduce(0, +) / Double(quiet.count)
+        let loudAverage = loud.reduce(0, +) / Double(loud.count)
+        XCTAssertGreaterThan(quietAverage, 0)
+        XCTAssertGreaterThan(loudAverage, quietAverage * 2)
+        XCTAssertGreaterThan(Set(loud.map { Int($0.rounded()) }).count, 4,
+                             "The native panel draws moving particles while the text is unchanged")
+        XCTAssertTrue(energy.filter { $0.time > 6.15 }.allSatisfy { $0.ink == 0 }, "Flights clear after cutoff")
         key(false)
         XCTAssertFalse(model.recording)
         panel.fitOnScreen()
-        XCTAssertEqual(signalInk(try bitmap(), chip: anchor).upper, 0)
+        XCTAssertEqual(signalInk(try bitmap(), chip: anchor), 0)
         try captureState("released")
         try await waitFor { !panel.isVisible }
         key(true)
@@ -280,7 +290,7 @@ final class OverlayPreviewTests: XCTestCase {
         model.cancel()
         key(false)
         panel.fitOnScreen()
-        XCTAssertEqual(signalInk(try bitmap(), chip: anchor).lower, 0)
+        XCTAssertEqual(signalInk(try bitmap(), chip: anchor), 0)
         try captureState("canceled")
         try await waitFor { !panel.isVisible }
         key(true)
@@ -289,7 +299,7 @@ final class OverlayPreviewTests: XCTestCase {
         key(false)
         panel.fitOnScreen()
         XCTAssertTrue(model.error)
-        XCTAssertEqual(signalInk(try bitmap(), chip: anchor).lower, 0)
+        XCTAssertEqual(signalInk(try bitmap(), chip: anchor), 0)
         try await waitFor { !panel.isVisible }
 
         reduceMotion = true
@@ -297,8 +307,7 @@ final class OverlayPreviewTests: XCTestCase {
         try await waitFor { model.recording && panel.isVisible }
         speech.update?(first)
         panel.fitOnScreen()
-        XCTAssertEqual(signalInk(try bitmap(), chip: anchor).upper, 0)
-        XCTAssertEqual(signalInk(try bitmap(), chip: anchor).lower, 0)
+        XCTAssertEqual(signalInk(try bitmap(), chip: anchor), 0)
         try captureState("reduce-motion")
         model.cancel()
         key(false)
@@ -382,6 +391,7 @@ final class OverlayPreviewTests: XCTestCase {
 
 @MainActor private final class OverlayFixtureSpeech: DictationSpeech {
     var inputLevel = 10
+    var inputBands = BandSnapshot.zero
     private(set) var cancelled = false
     var update: ((String) -> Void)?
     var fail: ((String) -> Void)?
