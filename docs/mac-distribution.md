@@ -51,6 +51,16 @@ FluidAudio의 Cohere Nano 경로에는 별도 Core ML 모델이 필요합니다.
 
 SwiftPM의 `Bundle.module` 방식은 별도 리소스 번들과 조회 경로 통합이 필요합니다. 현재 패키징 경로는 앱의 언어 폴더를 직접 복사합니다. 최종 후보의 소스 커밋에 언어 리소스가 있을 때만 DMG에 포함됩니다. [SwiftPM 리소스 번들](https://developer.apple.com/documentation/xcode/bundling-resources-with-a-swift-package)
 
+## 자동 업데이트 통합
+
+빌드 13 후보는 자동 업데이트가 들어가기 전의 검증용입니다. 자동 업데이트가 필요한 사용자는 이를 지원하는 첫 버전을 DMG로 설치해야 합니다.
+
+Sparkle을 통합할 경우 `scripts/release-mac.sh`의 앱 조립 단계에서 언어 리소스를 복사한 뒤, 앱의 `codesign`을 실행하기 전에 프레임워크를 `Contents/Frameworks`에 넣습니다. 프레임워크 내부 심볼릭 링크와 각 도구의 권한 설정을 보존합니다. 헬퍼와 사용 중인 XPC 서비스, 프레임워크, 앱 순서로 Developer ID 서명합니다. 앱은 Sparkle의 HTTPS 피드 URL과 업데이트 검증용 공개 키를 번들에 넣습니다. 업데이트 서명용 개인 키는 배포 시스템의 보호된 키 저장소에 둡니다. [Sparkle 중첩 서명](https://sparkle-project.org/documentation/sandboxing/), [Apple 중첩 코드 서명](https://developer.apple.com/documentation/xcode/using-the-latest-code-signature-format)
+
+`verify_app`의 허용 목록에 선택한 Sparkle 버전의 프레임워크와 중첩 구성만 추가합니다. 링크가 프레임워크 내부를 가리키고, 격리 복사본이 `@rpath`에서 프레임워크를 찾으며, 중첩 서명이 모두 유효한지 확인합니다.
+
+서명, 공증, 티켓 첨부를 마친 DMG에서만 업데이트 피드를 생성합니다. 최종 DMG 바이트로 EdDSA 서명, 바이트 길이, SHA-256을 산출하고, `CFBundleVersion`이 기존 배포 빌드보다 큰지 확인합니다. 피드에는 최종 HTTPS 다운로드 URL, 빌드·표시 버전, 최소 macOS, 길이와 업데이트 서명을 기록합니다. 같은 DMG를 격리된 설치본의 자동 업데이트 경로에서 검증한 뒤 게시할 수 있습니다. [Sparkle 업데이트 배포](https://sparkle-project.org/documentation/publishing/)
+
 ## psycoder.dev 다운로드
 
 공개 HTTPS 경로에는 최종 DMG와 최종화 명령의 SHA-256만 올립니다. 비공개 저장소와 GitHub의 소스 아카이브는 계속 비공개로 둡니다. 사이트의 정적 파일 경로나 다운로드 전용 객체 저장소를 쓸 수 있습니다. Cloudflare R2를 사용하면 배포 파일 전용 버킷을 운영용 커스텀 도메인에 연결합니다. Apple Silicon, macOS 27 이상, 파일 크기와 SHA-256을 다운로드 옆에 표시합니다. [Cloudflare R2 공개 버킷](https://developers.cloudflare.com/r2/buckets/public-buckets/)
