@@ -41,6 +41,30 @@ final class SpectrumMeterTests: XCTestCase {
         stream.continuation.finish()
     }
 
+    func testStereoLanesAreIndependentOfChannelOrderAndPhase() async throws {
+        for interleaved in [false, true] {
+            let format = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000,
+                                                     channels: 2, interleaved: interleaved))
+            for (first, second, expected) in [(0.0, 5640.0, 6), (5640.0, 0.0, 6), (5640.0, -5640.0, 6)] {
+                let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 2048))
+                buffer.frameLength = 2048
+                let channels = try XCTUnwrap(buffer.floatChannelData)
+                for frame in 0..<Int(buffer.frameLength) {
+                    channels[0][frame * buffer.stride] = Float(0.12 * sin(2 * .pi * first * Double(frame) / 48_000))
+                    channels[1][frame * buffer.stride] = Float(0.12 * sin(2 * .pi * second * Double(frame) / 48_000))
+                }
+                let meter = SpectrumMeter()
+                meter.feed(buffer)
+                for _ in 0..<100 where meter.snapshot == .zero {
+                    try await Task.sleep(for: .milliseconds(2))
+                }
+                let bands = meter.snapshot.levels
+                XCTAssertEqual(bands.firstIndex(of: try XCTUnwrap(bands.max())), expected)
+                XCTAssertGreaterThan(bands[expected], 0.3)
+            }
+        }
+    }
+
     func testFileSpeechThroughBothProductionMeters() async throws {
         guard let path = ProcessInfo.processInfo.environment["BLAAA_TEST_SPEECH_FILE"] else {
             throw XCTSkip("Set BLAAA_TEST_SPEECH_FILE to an isolated synthesized fixture")

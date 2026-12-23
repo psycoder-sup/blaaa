@@ -6,8 +6,7 @@ import SwiftUI
         let growth: CGFloat
 
         func height(at level: CGFloat) -> CGFloat {
-            let headroom = 1 - level
-            let displayLevel = level * (1 + 2 * headroom * headroom)
+            let displayLevel = level * (1.45 - 0.45 * level)
             return 4 + growth * displayLevel
         }
     }
@@ -18,7 +17,6 @@ import SwiftUI
 
     struct Reading {
         let levels: [CGFloat]
-        let activity: [CGFloat]
         let voiced: Bool
     }
 
@@ -41,24 +39,32 @@ import SwiftUI
         }
     }
 
+    private static let sensitivity: [CGFloat] = [0.52, 0.73, 0.90, 1, 0.90, 0.73, 0.52]
+    private static let bandGains: [CGFloat] = [0.58, 0.65, 0.90, 1.65, 1.72, 2.20, 2.50]
     private var lanes = Array(repeating: Envelope(), count: bars.count)
     private var loudness = Envelope()
     private var voiced = false
 
     func record(level: Int, bands: BandSnapshot, at time: TimeInterval = ProcessInfo.processInfo.systemUptime) {
-        voiced = level >= 6 || (voiced && level > 4)
+        let bandLevels = bands.levels
+        voiced = (level >= 6 || (voiced && level > 4)) && bandLevels.contains { $0 >= 0.10 }
         let volume = voiced ? Self.response(CGFloat(level) / CGFloat(AudioMeter.maximumLevel)) : 0
         loudness.record(volume, at: time)
-        for (index, level) in bands.levels.enumerated() {
-            lanes[index].record(voiced ? Self.response(CGFloat(level)) : 0, at: time)
+        for (index, level) in bandLevels.enumerated() {
+            let strength = max(0, min(1, (CGFloat(level) - 0.06) / 0.94))
+            let weighted = strength * Self.bandGains[index]
+            let activity = weighted / (1 - strength + weighted)
+            lanes[index].record(voiced ? activity : 0, at: time)
         }
     }
 
     func reading(at time: TimeInterval) -> Reading {
         let volume = loudness.value(at: time)
-        let activity = lanes.map { $0.value(at: time) }
-        let levels = activity.map { min(1, $0 * 0.83 + volume * 0.17) }
-        return Reading(levels: levels, activity: activity, voiced: voiced)
+        let levels = lanes.enumerated().map { index, lane in
+            let band = lane.value(at: time)
+            return Self.sensitivity[index] * (volume * (0.62 + 0.38 * band) + (1 - volume) * 0.28 * band)
+        }
+        return Reading(levels: levels, voiced: voiced)
     }
 
     private static func response(_ level: CGFloat) -> CGFloat {
@@ -89,6 +95,8 @@ import SwiftUI
     private struct Lane {
         var credit: Double = 0
         var threshold: Double?
+        var lastActive: TimeInterval?
+        var lastLaunch: TimeInterval?
     }
 
     static let riseDuration = 0.392
@@ -133,7 +141,7 @@ import SwiftUI
             let wetted = wet * wet * (3 - 2 * wet)
             let radius = flight.radius * (1 - absorbed)
             let angle = 0.88 * wetted + 0.11 * absorbed
-            let shoulder = radius * (sin(angle) + 1.42 * wetted)
+            let shoulder = min(3.75, radius * (sin(angle) + 1.42 * wetted))
             let pendant = Pendant(x: flight.tip.x, radius: radius, centerDepth: radius * (1 - 0.12 * absorbed),
                                   neckAngle: angle, shoulder: shoulder, wetted: wetted)
             if radius > (largestContacts[flight.lane]?.radius ?? 0) {
@@ -146,24 +154,31 @@ import SwiftUI
 
     private func emit(at time: TimeInterval, elapsed: TimeInterval, reading: VoiceMeter.Reading) {
         for index in lanes.indices {
-            let activity = reading.activity[index]
-            guard reading.voiced, activity > 0.035 else {
-                lanes[index] = Lane()
+            let activity = reading.levels[index]
+            var lane = lanes[index]
+            if let lastActive = lane.lastActive, time - lastActive >= 0.20 {
+                lane = Lane()
+            }
+            guard reading.voiced, activity > 0.045 else {
+                lanes[index] = lane
                 continue
             }
-            var lane = lanes[index]
             let threshold = lane.threshold ?? (0.82 + 0.36 * nextUnit())
             if lane.threshold == nil {
-                lane.credit = 0.40 + 0.48 * activity
+                lane.credit = 0.50 + 0.38 * activity
             }
+            lane.lastActive = time
             lane.threshold = threshold
-            lane.credit += elapsed * (0.45 + 6.9 * activity * activity)
-            if lane.credit >= threshold {
+            lane.credit += elapsed * (0.30 + 9.0 * activity * sqrt(activity))
+            if let lastLaunch = lane.lastLaunch, time - lastLaunch < 0.15 {
+                lane.credit = min(lane.credit, threshold)
+            } else if lane.credit >= threshold {
+                lane.lastLaunch = time
                 lane.credit -= threshold
                 lane.threshold = 0.82 + 0.36 * nextUnit()
                 let bar = VoiceMeter.bars[index]
                 let tip = CGPoint(x: bar.x, y: -bar.height(at: reading.levels[index]) / 2)
-                flights.append(Flight(start: time, lane: index, tip: tip, radius: 1.05 + 0.91 * activity))
+                flights.append(Flight(start: time, lane: index, tip: tip, radius: 1.34 + 0.78 * activity))
             }
             lanes[index] = lane
         }
