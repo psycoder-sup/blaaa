@@ -40,24 +40,27 @@ struct Pendant {
     }
 }
 
-struct PendantPreviewShape: Shape {
-    let pendants: [Pendant]
-    let centerX: CGFloat
+struct PanelContour: Shape {
+    static let strokeWidth: CGFloat = 0.9
+
     func path(in rect: CGRect) -> Path {
+        let left = rect.minX, right = rect.maxX, top = rect.minY, bottom = rect.maxY
         let r: CGFloat = 14
+        let k = r * 0.5522847498
         var path = Path()
-        path.move(to: CGPoint(x: r, y: 0))
-        path.addLine(to: CGPoint(x: rect.maxX-r, y: 0))
-        path.addQuadCurve(to: CGPoint(x: rect.maxX, y: r), control: CGPoint(x: rect.maxX, y: 0))
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY-r))
-        path.addQuadCurve(to: CGPoint(x: rect.maxX-r, y: rect.maxY), control: CGPoint(x: rect.maxX, y: rect.maxY))
-        for pendant in pendants.sorted(by: { $0.x > $1.x }) {
-            pendant.appendUnderside(to: &path, at: centerX + pendant.x, baseline: rect.maxY)
-        }
-        path.addLine(to: CGPoint(x: r, y: rect.maxY))
-        path.addQuadCurve(to: CGPoint(x: 0, y: rect.maxY-r), control: CGPoint(x: 0, y: rect.maxY))
-        path.addLine(to: CGPoint(x: 0, y: r))
-        path.addQuadCurve(to: CGPoint(x: r, y: 0), control: .zero)
+        path.move(to: CGPoint(x: left + r, y: top))
+        path.addLine(to: CGPoint(x: right - r, y: top))
+        path.addCurve(to: CGPoint(x: right, y: top + r), control1: CGPoint(x: right - r + k, y: top),
+                      control2: CGPoint(x: right, y: top + r - k))
+        path.addLine(to: CGPoint(x: right, y: bottom - r))
+        path.addCurve(to: CGPoint(x: right - r, y: bottom), control1: CGPoint(x: right, y: bottom - r + k),
+                      control2: CGPoint(x: right - r + k, y: bottom))
+        path.addLine(to: CGPoint(x: left + r, y: bottom))
+        path.addCurve(to: CGPoint(x: left, y: bottom - r), control1: CGPoint(x: left + r - k, y: bottom),
+                      control2: CGPoint(x: left, y: bottom - r + k))
+        path.addLine(to: CGPoint(x: left, y: top + r))
+        path.addCurve(to: CGPoint(x: left + r, y: top), control1: CGPoint(x: left, y: top + r - k),
+                      control2: CGPoint(x: left + r - k, y: top))
         path.closeSubpath()
         return path
     }

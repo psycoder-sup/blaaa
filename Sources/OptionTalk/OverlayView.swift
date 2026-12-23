@@ -78,7 +78,9 @@ struct OverlayView: View {
                                  origin: CGPoint(x: layout.chip.midX - layout.frame.minX,
                                                  y: layout.frame.maxY - layout.chip.midY),
                                  absorptions: fadeEnd == nil ? [] : layout.absorptions, scroll: preview.transcript.scroll,
-                                 previewBottom: layout.preview.map { layout.chip.midY - $0.minY - OverlayPreview.verticalPadding / 2 })
+                                 previewBottom: layout.preview.map { layout.chip.midY - $0.minY },
+                                 panelRect: layout.preview.map { CGRect(x: $0.minX - layout.frame.minX,
+                                     y: layout.frame.maxY - $0.maxY, width: $0.width, height: $0.height) })
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
@@ -131,14 +133,7 @@ struct OverlayView: View {
         let label = RollingPreviewLines(preview: preview, animatesInk: fadeEnd != nil)
             .environment(\.colorScheme, .dark)
             .frame(width: preview.size?.width, height: preview.size?.height)
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion || !model.recording)) { tick in
-            let time = ProcessInfo.processInfo.systemUptime + tick.date.timeIntervalSinceNow
-            let pendants = model.recording && !reduceMotion ? voiceMeter.map { meter in
-                signal?.pendants(at: time, meter: meter) ?? []
-            } ?? [] : []
-            let shape = PendantPreviewShape(pendants: pendants, centerX: (preview.size?.width ?? 0) / 2)
-            label.background(Color(white: 0.17), in: shape)
-        }
+        label.background(Color(white: 0.17), in: RoundedRectangle(cornerRadius: 14))
     }
 
     @ViewBuilder

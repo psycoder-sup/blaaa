@@ -103,7 +103,7 @@ import SwiftUI
             let level = meter.levels(at: time - age)[lane]
             let radius = 1.18 + 0.47 * level
             let tip = -bar.height(at: level) / 2 - radius
-            let carried = tip + (target.y + radius - tip) * age / 0.392
+            let carried = tip + (target.y + PanelContour.strokeWidth / 2 + radius - tip) * age / 0.392
             let y = min(carried, -bar.height(at: meter.levels(at: time)[lane]) / 2 - radius)
             return Particle(center: CGPoint(x: bar.x, y: y), diameter: radius * 2, opacity: 1)
         }
@@ -116,7 +116,6 @@ struct VoiceMeterCanvas: View {
         let point: CGPoint
         let start: Date
     }
-
     let meter: VoiceMeter?
     let stream: VoiceParticleStream?
     let barColor: Color
@@ -124,42 +123,85 @@ struct VoiceMeterCanvas: View {
     let absorptions: [Absorption]
     let scroll: RollingPreview.Scroll?
     let previewBottom: CGFloat?
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.colorSchemeContrast) private var contrast
+    let panelRect: CGRect?
 
     var body: some View {
         if let meter {
             TimelineView(.animation(minimumInterval: 1.0 / 30)) { tick in
                 let time = ProcessInfo.processInfo.systemUptime + tick.date.timeIntervalSinceNow
-                drawing(levels: meter.levels(at: time), particles: stream?.particles(at: time, meter: meter) ?? [],
-                        absorptionDate: stream == nil ? nil : tick.date)
+                drawing(levels: meter.levels(at: time), beads: stream?.particles(at: time, meter: meter) ?? [],
+                        pendants: stream?.pendants(at: time, meter: meter) ?? [])
             }
         } else {
-            drawing(levels: Array(repeating: 0, count: 7), particles: [], absorptionDate: nil)
+            drawing(levels: Array(repeating: 0, count: 7), beads: [], pendants: [])
         }
     }
 
-    private func drawing(levels: [CGFloat], particles: [VoiceParticleStream.Particle], absorptionDate: Date?) -> some View {
-        let strength = contrast == .increased ? 0.72 : 1.0
-        return Canvas { context, _ in
-            var bars = Path()
-            for (index, bar) in VoiceMeter.bars.enumerated() {
-                let height = bar.height(at: levels[index])
+    private func drawing(levels: [CGFloat], beads: [VoiceParticleStream.Particle], pendants: [Pendant]) -> some View {
+        let bars = VoiceMeter.bars
+        let contour = PanelContour()
+        return Canvas { context, size in
+            var caps = Path()
+            for (bar, level) in zip(bars, levels) {
+                let height = bar.height(at: level)
                 let rect = CGRect(x: origin.x + bar.x - 2, y: origin.y - height / 2, width: 4, height: height)
-                bars.addRoundedRect(in: rect, cornerSize: CGSize(width: 2, height: 2))
+                caps.addRoundedRect(in: rect, cornerSize: CGSize(width: 2, height: 2))
             }
-            context.fill(bars, with: .color(.white))
+            context.fill(caps, with: .color(.white.opacity(0.92)))
+            guard let panelRect else { return }
 
-            func draw(at center: CGPoint, diameter: CGFloat, opacity: Double) {
-                let radius = diameter / 2
-                let rect = CGRect(x: origin.x + center.x - radius, y: origin.y + center.y - radius,
-                                  width: diameter, height: diameter)
-                context.fill(Path(ellipseIn: rect), with: .color(Color.white.opacity(opacity * strength)))
-            }
-            for particle in particles {
-                draw(at: particle.center, diameter: particle.diameter, opacity: particle.opacity)
+            var outside = Path(CGRect(origin: .zero, size: size))
+            outside.addPath(contour.path(in: panelRect))
+            var below = context
+            below.clip(to: outside, style: FillStyle(eoFill: true))
+            for bead in beads {
+                let x = origin.x + bead.center.x
+                let y = origin.y + bead.center.y
+                let r = bead.diameter / 2
+                let oval = CGRect(x: x - r, y: y - r, width: 2 * r, height: 2 * r)
+                below.fill(Path(ellipseIn: oval), with: .color(.white.opacity(0.92)))
             }
 
+            let line = Color.white.opacity(0.28)
+            let stroke = PanelContour.strokeWidth
+            guard !pendants.isEmpty else {
+                context.stroke(contour.path(in: panelRect), with: .color(line), lineWidth: stroke)
+                return
+            }
+
+            // This portion of the lower rim is replaced by one filled silhouette.
+            let left = panelRect.midX - 31, right = panelRect.midX + 31
+            let top = panelRect.maxY - stroke / 2
+            let bottom = panelRect.maxY + stroke / 2
+            var remainder = Path(CGRect(origin: .zero, size: size))
+            remainder.addRect(CGRect(x: left, y: top - 1, width: right - left, height: stroke + 2))
+            var frame = context
+            frame.clip(to: remainder, style: FillStyle(eoFill: true))
+            frame.stroke(contour.path(in: panelRect), with: .color(line), lineWidth: stroke)
+
+            var fluid = Path()
+            fluid.move(to: CGPoint(x: left, y: top))
+            fluid.addLine(to: CGPoint(x: right, y: top))
+            fluid.addLine(to: CGPoint(x: right, y: bottom))
+            for pendant in pendants.sorted(by: { $0.x > $1.x }) {
+                pendant.appendUnderside(to: &fluid, at: origin.x + pendant.x, baseline: bottom)
+            }
+            fluid.addLine(to: CGPoint(x: left, y: bottom))
+            fluid.closeSubpath()
+            context.fill(fluid, with: .color(line))
+
+            // The color falloff is painted inside the silhouette, with no separate stroke across the neck.
+            for pendant in pendants {
+                let center = CGPoint(x: origin.x + pendant.x, y: bottom + pendant.centerDepth)
+                let inner = 0.91 * pendant.radius
+                let outer = pendant.radius * (1.055 + 1.05 * pendant.wetted)
+                let paint = Gradient(stops: [
+                    .init(color: .white.opacity(0.89), location: 0),
+                    .init(color: .white.opacity(0.54), location: 0.47),
+                    .init(color: .white.opacity(0), location: 1)
+                ])
+                context.fill(fluid, with: .radialGradient(paint, center: center, startRadius: inner, endRadius: outer))
+            }
         }
     }
 }
