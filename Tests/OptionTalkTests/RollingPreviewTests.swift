@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 @testable import OptionTalk
 import XCTest
 
@@ -55,7 +56,7 @@ final class RollingPreviewTests: XCTestCase {
         let original = Dictionary(uniqueKeysWithValues: preview.glyphs.map { ($0.character, $0.start) })
         XCTAssertEqual(Set(original.keys), ["한", "글", "👩🏽‍💻"])
         let priorFade = try XCTUnwrap(original["👩🏽‍💻"])
-        let visibleInk = RollingPreview.ink(at: correction, since: priorFade)
+        let visibleInk = RollingPreview.appearance(at: correction, since: priorFade).opacity
         XCTAssertGreaterThan(visibleInk, 0.4)
         XCTAssertLessThan(visibleInk, 1)
 
@@ -71,6 +72,49 @@ final class RollingPreviewTests: XCTestCase {
         XCTAssertEqual(Dictionary(uniqueKeysWithValues: preview.glyphs.map { ($0.character, $0.start) }), revised)
         _ = preview.update("한결 👩🏽‍💻", width: 95, now: correction.addingTimeInterval(1))
         XCTAssertTrue(preview.glyphs.isEmpty, "Deletion cannot restart settled glyphs")
+    }
+
+    @MainActor func testAppendedGlyphBlursOnlyItsOwnStrokeAndSettlesToTheSharpRendering() throws {
+        var preview = OverlayPreview()
+        let initial = Date(timeIntervalSince1970: 100)
+        _ = preview.update("초안", maximumWidth: 240, now: initial)
+        let update = initial.addingTimeInterval(1)
+        _ = preview.update("초안 완료", maximumWidth: 240, now: update)
+        let glyphs = preview.transcript.glyphs
+        let appended = try XCTUnwrap(glyphs.first { $0.character == "완" })
+        let scale = 3.0
+
+        func pixels(at date: Date?) throws -> NSBitmapImageRep {
+            let image = ImageRenderer(content: RollingPreviewInk(preview: preview, date: date).environment(\.colorScheme, .dark))
+            image.scale = scale
+            return NSBitmapImageRep(cgImage: try XCTUnwrap(image.cgImage))
+        }
+
+        let first = try pixels(at: appended.start)
+        let middle = try pixels(at: appended.start.addingTimeInterval(0.16))
+        let sharp = try pixels(at: nil)
+        let finished = try pixels(at: update.addingTimeInterval(1))
+        let boundary = Int(appended.bounds.lowerBound * scale)
+        var haloAtStart = 0
+        var haloInMiddle = 0
+        for y in 0..<sharp.pixelsHigh {
+            for x in 0..<sharp.pixelsWide {
+                let clear = sharp.colorAt(x: x, y: y)?.alphaComponent ?? 0
+                let start = first.colorAt(x: x, y: y)?.alphaComponent ?? 0
+                let half = middle.colorAt(x: x, y: y)?.alphaComponent ?? 0
+                let end = finished.colorAt(x: x, y: y)?.alphaComponent ?? 0
+                if x < boundary - 2 {
+                    XCTAssertEqual(start, clear, accuracy: 0.02)
+                    XCTAssertEqual(half, clear, accuracy: 0.02)
+                } else if clear < 0.01 {
+                    if start >= 0.08 { haloAtStart += 1 }
+                    if half >= 0.08 { haloInMiddle += 1 }
+                }
+                XCTAssertEqual(end, clear, accuracy: 0.001)
+            }
+        }
+        XCTAssertGreaterThan(haloAtStart, haloInMiddle)
+        XCTAssertGreaterThan(haloInMiddle, 5)
     }
 
     func testRapidInputFadesEveryVisibleGraphemeWithBoundedStagger() throws {

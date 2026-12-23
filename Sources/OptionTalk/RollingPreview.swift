@@ -63,9 +63,15 @@ struct RollingPreview {
 
     private(set) var presentationEnd: Date?
 
-    static func ink(at date: Date, since start: Date) -> Double {
+    struct GlyphAppearance {
+        let opacity: Double
+        let blurRadius: CGFloat
+    }
+
+    static func appearance(at date: Date, since start: Date) -> GlyphAppearance {
         let progress = min(1, max(0, date.timeIntervalSince(start) / fadeDuration))
-        return 0.40 + 0.60 * progress * progress * (3 - 2 * progress)
+        let eased = progress * progress * (3 - 2 * progress)
+        return GlyphAppearance(opacity: 0.40 + 0.60 * eased, blurRadius: 1.35 * (1 - eased))
     }
 
     private(set) var scroll: Scroll?
@@ -332,7 +338,7 @@ struct OverlayPreview {
         return CGSize(width: width, height: CGFloat(transcript.rows.count) * Self.lineHeight + Self.verticalPadding)
     }
 
-    mutating func update(_ text: String, maximumWidth: CGFloat) -> Bool {
+    mutating func update(_ text: String, maximumWidth: CGFloat, now: Date = Date()) -> Bool {
         guard text != input || maximumWidth != self.maximumWidth else { return false }
         input = text
         self.maximumWidth = maximumWidth
@@ -345,7 +351,7 @@ struct OverlayPreview {
             preferredWidth = max(preferredWidth, ceil(padded / Self.widthStep) * Self.widthStep)
         }
         width = min(preferredWidth, maximumWidth)
-        _ = transcript.update(text, width: max(1, width - Self.horizontalPadding))
+        _ = transcript.update(text, width: max(1, width - Self.horizontalPadding), now: now)
         return true
     }
 }
@@ -353,17 +359,15 @@ struct OverlayPreview {
 struct RollingPreviewLines: View {
     let preview: OverlayPreview
     let animatesInk: Bool
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         Group {
             if animatesInk {
                 TimelineView(.animation(minimumInterval: 1.0 / 60)) { tick in
-                    lines(at: tick.date)
+                    RollingPreviewInk(preview: preview, date: tick.date)
                 }
             } else {
-                lines(at: nil)
+                RollingPreviewInk(preview: preview, date: nil)
             }
         }
         .padding(.horizontal, OverlayPreview.horizontalPadding / 2)
@@ -372,65 +376,76 @@ struct RollingPreviewLines: View {
         .accessibilityLabel(preview.transcript.rows.map(\.text).joined(separator: " "))
         .accessibilityIdentifier("OptionTalkLivePreview")
     }
+}
 
-    private func lines(at date: Date?) -> some View {
+struct RollingPreviewInk: View {
+    let preview: OverlayPreview
+    let date: Date?
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
         let transcript = preview.transcript
         let height = OverlayPreview.lineHeight
         let width = max(1, preview.width - OverlayPreview.horizontalPadding)
         let shift = date.flatMap { transcript.scroll?.offset(at: $0) } ?? 0
         let stable = tone(stable: true)
         let partial = tone(stable: false)
-        let ink = Canvas { context, _ in
-            context.withCGContext { cg in
-                func draw(_ row: RollingPreview.Row, top: CGFloat, color: CGColor) {
-                    cg.saveGState()
-                    cg.translateBy(x: 0, y: top + row.baseline)
-                    cg.scaleBy(x: 1, y: -1)
-                    cg.textMatrix = .identity
-                    cg.textPosition = .zero
-                    cg.setFillColor(color)
-                    CTLineDraw(row.line, cg)
-                    cg.restoreGState()
-                }
-                if shift > 0, let scroll = transcript.scroll {
-                    draw(scroll.outgoing, top: shift - height, color: scroll.stable ? stable : partial)
-                }
-                for (index, row) in transcript.rows.enumerated() {
-                    draw(row, top: CGFloat(index) * height + shift,
-                         color: transcript.stableRows.contains(row.id) ? stable : partial)
+        return Canvas { context, _ in
+            if shift > 0, let scroll = transcript.scroll {
+                context.withCGContext {
+                    draw(scroll.outgoing, top: shift - height, color: scroll.stable ? stable : partial, in: $0)
                 }
             }
-        }
-        return Group {
-            if let date, !transcript.glyphs.isEmpty {
-                ink.mask {
-                    Canvas { context, size in
-                        if shift > 0 {
-                            context.fill(Path(CGRect(x: 0, y: 0, width: size.width, height: shift)), with: .color(.white))
-                        }
-                        for (index, row) in transcript.rows.enumerated() {
-                            let top = CGFloat(index) * height + shift
-                            var edge: CGFloat = 0
-                            for glyph in transcript.inkByRow[row.id] ?? [] {
-                                let left = max(edge, min(size.width, glyph.bounds.lowerBound))
-                                let right = max(left, min(size.width, glyph.bounds.upperBound))
-                                let solid = CGRect(x: edge, y: top, width: left - edge, height: height)
-                                let forming = CGRect(x: left, y: top, width: right - left, height: height)
-                                context.fill(Path(solid), with: .color(.white))
-                                context.fill(Path(forming), with: .color(.white.opacity(RollingPreview.ink(at: date, since: glyph.start))))
-                                edge = right
-                            }
-                            let tail = CGRect(x: edge, y: top, width: size.width - edge, height: height)
-                            context.fill(Path(tail), with: .color(.white))
+            for (index, row) in transcript.rows.enumerated() {
+                let top = CGFloat(index) * height + shift
+                let color = transcript.stableRows.contains(row.id) ? stable : partial
+                let transitions = date.map { time -> [(CGRect, RollingPreview.GlyphAppearance)] in
+                    var edge: CGFloat = 0
+                    return (transcript.inkByRow[row.id] ?? []).compactMap { glyph -> (CGRect, RollingPreview.GlyphAppearance)? in
+                        let left = max(edge, min(width, glyph.bounds.lowerBound))
+                        let right = max(left, min(width, glyph.bounds.upperBound))
+                        edge = right
+                        let appearance = RollingPreview.appearance(at: time, since: glyph.start)
+                        guard appearance.blurRadius > 0, left < right else { return nil }
+                        return (CGRect(x: left, y: top, width: right - left, height: height), appearance)
+                    }
+                } ?? []
+                context.withCGContext { cg in
+                    if !transitions.isEmpty {
+                        cg.addRect(CGRect(x: 0, y: top, width: width, height: height))
+                        cg.addRects(transitions.map(\.0))
+                        cg.clip(using: .evenOdd)
+                    }
+                    draw(row, top: top, color: color, in: cg)
+                }
+                for (bounds, appearance) in transitions {
+                    var glyph = context
+                    glyph.clip(to: Path(bounds))
+                    glyph.opacity = appearance.opacity
+                    glyph.addFilter(.blur(radius: appearance.blurRadius))
+                    glyph.drawLayer { layer in
+                        layer.withCGContext { cg in
+                            cg.clip(to: bounds)
+                            draw(row, top: top, color: color, in: cg)
                         }
                     }
                 }
-            } else {
-                ink
             }
         }
         .frame(width: width, height: CGFloat(transcript.rows.count) * height)
         .clipped()
+    }
+
+    private func draw(_ row: RollingPreview.Row, top: CGFloat, color: CGColor, in cg: CGContext) {
+        cg.saveGState()
+        cg.translateBy(x: 0, y: top + row.baseline)
+        cg.scaleBy(x: 1, y: -1)
+        cg.textMatrix = .identity
+        cg.textPosition = .zero
+        cg.setFillColor(color)
+        CTLineDraw(row.line, cg)
+        cg.restoreGState()
     }
 
     private func tone(stable: Bool) -> CGColor {
