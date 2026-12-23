@@ -398,7 +398,7 @@ import XCTest
     func assertRecovered() throws {
         XCTAssertFalse(model.error)
         XCTAssertEqual(recoveryEvents, 1)
-        XCTAssertEqual(model.status, "클립보드에 복사했습니다. ⌘V로 붙여넣으세요.")
+        XCTAssertEqual(model.status, L10n.text("dictation.clipboardRecovery"))
         try assertManualPaste()
     }
 

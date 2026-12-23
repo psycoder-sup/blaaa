@@ -8,13 +8,21 @@ struct TalkError: LocalizedError {
     var errorDescription: String? { message }
 }
 
+private enum SpeechInputError: LocalizedError {
+    case noInput, noRecording
+
+    var errorDescription: String? {
+        L10n.text(self == .noInput ? "speech.noInput" : "speech.noAudio")
+    }
+}
+
 enum LocalModule {
     case speech(SpeechTranscriber), dictation(DictationTranscriber)
     var module: any SpeechModule {
         switch self { case .speech(let t): return t; case .dictation(let t): return t }
     }
     var name: String {
-        switch self { case .speech: return "SpeechTranscriber · 온디바이스"; case .dictation: return "DictationTranscriber · 온디바이스" }
+        switch self { case .speech: return L10n.text("speech.transcriber"); case .dictation: return L10n.text("speech.dictationTranscriber") }
     }
     static func select(_ identifier: String) async throws -> LocalModule {
         let requested = Locale(identifier: identifier)
@@ -24,7 +32,7 @@ enum LocalModule {
         if let locale = await DictationTranscriber.supportedLocale(equivalentTo: requested) {
             return .dictation(DictationTranscriber(locale: locale, preset: .progressiveShortDictation))
         }
-        throw TalkError("이 기기의 \(identifier) 온디바이스 음성 인식을 지원하지 않습니다. 원격 인식은 사용하지 않습니다.")
+        throw TalkError(L10n.text("speech.unsupportedLocale", identifier))
     }
 }
 
@@ -120,11 +128,11 @@ final class AudioBridge: @unchecked Sendable {
                 var iterator = firstInput.stream.makeAsyncIterator()
                 let received: Void? = await iterator.next()
                 try Task.checkCancellation()
-                guard received != nil else { throw TalkError("오디오 입력이 들어오기 전에 연결이 종료됐습니다.") }
+                guard received != nil else { throw TalkError(L10n.text("speech.inputClosed")) }
             }
             group.addTask {
                 try await Task.sleep(for: timeout)
-                throw TalkError("마이크가 켜졌지만 오디오가 들어오지 않았습니다. 입력 장치를 확인해 주세요.")
+                throw SpeechInputError.noInput
             }
             defer { group.cancelAll() }
             try await group.next()
@@ -153,11 +161,11 @@ final class AudioBridge: @unchecked Sendable {
 
     static func make(module: LocalModule, preload: Bool) async throws -> PreparedSpeech {
         guard await AssetInventory.status(forModules: [module.module]) == .installed else {
-            throw TalkError("언어 모델이 설치되지 않았습니다. ‘모델 준비’를 먼저 눌러 주세요.")
+            throw TalkError(L10n.text("speech.installModel"))
         }
         try Task.checkCancellation()
         guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module.module]) else {
-            throw TalkError("지원하는 오디오 형식을 찾지 못했습니다.")
+            throw TalkError(L10n.text("speech.noFormat"))
         }
         let options = SpeechAnalyzer.Options(priority: .userInitiated, modelRetention: .processLifetime)
         let analyzer = SpeechAnalyzer(modules: [module.module], options: options)
@@ -167,7 +175,7 @@ final class AudioBridge: @unchecked Sendable {
     }
 
     func take() throws -> (LocalModule, SpeechAnalyzer, AVAudioFormat) {
-        guard let configuration else { throw TalkError("이미 사용한 음성 분석기입니다.") }
+        guard let configuration else { throw TalkError(L10n.text("speech.usedAnalyzer")) }
         self.configuration = nil
         return configuration
     }
@@ -221,7 +229,7 @@ final class AudioBridge: @unchecked Sendable {
                 }
             }
             } catch {
-                if let self, !self.cancelled { onFailure("음성 인식 오류: \(error.localizedDescription)") }
+                if let self, !self.cancelled { onFailure(L10n.text("speech.recognitionError", error.localizedDescription)) }
                 throw error
             }
         }
@@ -233,10 +241,10 @@ final class AudioBridge: @unchecked Sendable {
     }
     func start(locale: String, preloaded: PreparedSpeech?, onFailure: @escaping (String) -> Void, update: @escaping (String) -> Void) async throws {
         try await prepare(locale: locale, preloaded: preloaded, onFailure: onFailure, update: update)
-        guard let bridge else { throw TalkError("오디오 입력 연결을 만들지 못했습니다.") }
+        guard let bridge else { throw TalkError(L10n.text("speech.noBridge")) }
         let input = engine.inputNode
         let inputFormat = input.outputFormat(forBus: 0)
-        guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else { throw TalkError("사용 가능한 마이크가 없습니다.") }
+        guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else { throw TalkError(L10n.text("speech.noMic")) }
         try input.__installTap(onBus: 0, bufferSize: 1024, format: inputFormat, error: (), block: { buffer, _ in bridge.feed(buffer) })
         tapped = true
         engine.prepare(); try engine.start()
@@ -251,7 +259,7 @@ final class AudioBridge: @unchecked Sendable {
     }
     func runFixture(locale: String, preloaded: PreparedSpeech?, url: URL, firstInputDelay: Duration) async throws -> String {
         try await prepare(locale: locale, preloaded: preloaded, onFailure: { _ in }, update: { _ in })
-        guard let bridge else { throw TalkError("오디오 입력 연결을 만들지 못했습니다.") }
+        guard let bridge else { throw TalkError(L10n.text("speech.noBridge")) }
         async let ready: Void = bridge.waitForFirstInput(timeout: .seconds(3))
         try await Task.sleep(for: firstInputDelay)
         guard firstInputDelay == .zero || !bridge.hasInput else { throw TalkError("파일을 읽기 전에 입력이 준비됐습니다.") }
@@ -268,12 +276,12 @@ final class AudioBridge: @unchecked Sendable {
 
     func checkEmptyInput(locale: String, quickRelease: Bool) async throws {
         try await prepare(locale: locale, onFailure: { _ in }, update: { _ in })
-        guard let bridge else { throw TalkError("오디오 입력 연결을 만들지 못했습니다.") }
+        guard let bridge else { throw TalkError(L10n.text("speech.noBridge")) }
         if !quickRelease {
             do {
                 try await bridge.waitForFirstInput(timeout: .milliseconds(100))
                 throw TalkError("빈 입력이 준비 상태로 처리됐습니다.")
-            } catch let error as TalkError where error.message.hasPrefix("마이크가 켜졌지만") {
+            } catch SpeechInputError.noInput {
                 PipelineDiagnostics.shared.record("FIXTURE_NO_BUFFER_TIMEOUT_PASS")
             }
             return
@@ -297,7 +305,7 @@ final class AudioBridge: @unchecked Sendable {
         do {
             _ = try await finish()
             throw TalkError("빈 입력 최종 처리가 시작됐습니다.")
-        } catch let error as TalkError where error.message.hasPrefix("녹음된 오디오가 없습니다") {
+        } catch SpeechInputError.noRecording {
             PipelineDiagnostics.shared.record("FIXTURE_EMPTY_FINALIZE_BLOCKED")
         }
     }
@@ -311,9 +319,9 @@ final class AudioBridge: @unchecked Sendable {
     }
     func finish() async throws -> String {
         endInput()
-        guard receivedInput else { throw TalkError("녹음된 오디오가 없습니다. 마이크 입력을 확인해 주세요.") }
+        guard receivedInput else { throw SpeechInputError.noRecording }
         PipelineDiagnostics.shared.record("FINALIZE_BEGIN")
-        guard let analyzer else { throw TalkError("음성 세션이 시작되지 않았습니다.") }
+        guard let analyzer else { throw TalkError(L10n.text("speech.noSession")) }
         try await analyzer.finalizeAndFinishThroughEndOfInput()
         try await results?.value
         PipelineDiagnostics.shared.record("FINALIZE_DONE", fields: ["characters": String(transcript.finalized.count)])

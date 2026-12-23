@@ -51,6 +51,11 @@ import BlaaaCompanionLink
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         let arguments = CommandLine.arguments
+        if arguments.contains("--localization-fixture") {
+            configureInterface()
+            Task { exit(await LocalizationFixtureCheck.run(self) ? 0 : 1) }
+            return
+        }
         if arguments.contains("--preload-check") {
             Task {
                 await model.checkModel(download: false)
@@ -106,17 +111,17 @@ import BlaaaCompanionLink
                 self?.statusItem.button?.toolTip = message
             }
         let menu = NSMenu()
-        menu.addItem(withTitle: "설정…", action: #selector(showSettings), keyEquivalent: ",")
+        menu.addItem(withTitle: L10n.text("menu.settings"), action: #selector(showSettings), keyEquivalent: ",")
         installApplicationMenu()
         configureDictionaryAccess(in: menu)
-        menu.addItem(withTitle: "전용 테스트 필드", action: #selector(showTest), keyEquivalent: "")
-        let phone = NSMenuItem(title: "iPhone Companion", action: nil, keyEquivalent: "")
+        menu.addItem(withTitle: L10n.text("testField.title"), action: #selector(showTest), keyEquivalent: "")
+        let phone = NSMenuItem(title: L10n.text("settings.companion"), action: nil, keyEquivalent: "")
         let phoneMenu = NSMenu(title: phone.title)
         phoneMenu.delegate = self
         companionToggle.action = #selector(toggleCompanion)
-        companionPair.title = "Show pairing code"
+        companionPair.title = L10n.text("companion.showCode")
         companionPair.action = #selector(showCompanionCode)
-        companionForget.title = "Forget Device"
+        companionForget.title = L10n.text("companion.forget")
         companionForget.action = #selector(forgetCompanion)
         for item in [companionStatus, companionToggle, companionPair, companionRememberStatus, companionForget] {
             item.target = self
@@ -124,7 +129,7 @@ import BlaaaCompanionLink
         }
         phone.submenu = phoneMenu
         menu.addItem(phone)
-        menu.addItem(.separator()); menu.addItem(withTitle: "Blaaa 종료", action: #selector(quit), keyEquivalent: "q")
+        menu.addItem(.separator()); menu.addItem(withTitle: L10n.text("menu.quit"), action: #selector(quit), keyEquivalent: "q")
         for item in menu.items { item.target = self }; statusItem.menu = menu
         model.showTestField = { [weak self] in self?.showTest() }
         model.openSettings = { [weak self] section in self?.presentSettings(section) }
@@ -134,9 +139,9 @@ import BlaaaCompanionLink
         let mainMenu = NSMenu()
         let applicationItem = NSMenuItem()
         let applicationMenu = NSMenu(title: "Blaaa")
-        applicationMenu.addItem(withTitle: "설정…", action: #selector(showSettings), keyEquivalent: ",").target = self
+        applicationMenu.addItem(withTitle: L10n.text("menu.settings"), action: #selector(showSettings), keyEquivalent: ",").target = self
         applicationMenu.addItem(.separator())
-        applicationMenu.addItem(withTitle: "Blaaa 종료", action: #selector(quit), keyEquivalent: "q").target = self
+        applicationMenu.addItem(withTitle: L10n.text("menu.quit"), action: #selector(quit), keyEquivalent: "q").target = self
         applicationItem.submenu = applicationMenu
         mainMenu.addItem(applicationItem)
         NSApp.mainMenu = mainMenu
@@ -188,7 +193,7 @@ import BlaaaCompanionLink
     }
     @objc func quit() { NSApp.terminate(nil) }
     func configureDictionaryAccess(in menu: NSMenu) {
-        let item = menu.addItem(withTitle: "사용자 사전", action: #selector(showDictionaryFromMenu), keyEquivalent: "")
+        let item = menu.addItem(withTitle: L10n.text("settings.dictionary"), action: #selector(showDictionaryFromMenu), keyEquivalent: "")
         item.target = self
         item.setAccessibilityIdentifier("BlaaaUserDictionaryMenu")
         model.openDictionary = { [weak self] route in self?.showDictionary(route) }
@@ -211,7 +216,7 @@ import BlaaaCompanionLink
         companionForget.isHidden = !companion.canForget
         companionRememberStatus.title = companion.rememberStatus
         companionRememberStatus.isHidden = companion.rememberStatus.isEmpty
-        companionToggle.title = companion.enabled ? "Turn receiver off" : "Turn receiver on"
+        companionToggle.title = companion.enabled ? L10n.text("companion.turnOff") : L10n.text("companion.turnOn")
     }
     private func companionControls(inTestWindow: Bool) -> CompanionControls {
         CompanionControls(receiver: companion,
@@ -237,8 +242,9 @@ import BlaaaCompanionLink
                 }
             } catch {
                 let alert = NSAlert()
-                alert.messageText = "Couldn’t start the iPhone receiver"
-                alert.informativeText = "Try again and check Local Network access for Blaaa."
+                alert.messageText = L10n.text("companion.startError")
+                alert.informativeText = L10n.text("companion.startRetry")
+                alert.addButton(withTitle: L10n.text("action.ok"))
                 presentCompanionAlert(alert, inTestWindow: inTestWindow)
             }
         }
@@ -246,15 +252,15 @@ import BlaaaCompanionLink
     private func presentPairingCode(inTestWindow: Bool) {
         guard let code = companion.pairingCode else { return }
         let alert = NSAlert()
-        alert.messageText = "Pair Blaaa on iPhone"
+        alert.messageText = L10n.text("companion.pair")
         alert.informativeText = PairingEnrollment.current.usesLocalPIN
-            ? "Enter this four-digit code in the provisioned Blaaa test app on your iPhone. Turning the receiver off revokes this code."
-            : "Enter this code in Blaaa on an iPhone on the same local network. Turning the receiver off revokes this code."
+            ? L10n.text("companion.pairPIN")
+            : L10n.text("companion.pairNetwork")
         let label = NSTextField(labelWithString: code.display)
         label.font = .monospacedSystemFont(ofSize: 14, weight: .semibold)
         label.sizeToFit()
         alert.accessoryView = label
-        let done = alert.addButton(withTitle: "Done")
+        let done = alert.addButton(withTitle: L10n.text("action.done"))
         done.setAccessibilityIdentifier("BlaaaPairingDone")
         presentCompanionAlert(alert, inTestWindow: inTestWindow)
     }
@@ -280,19 +286,19 @@ import BlaaaCompanionLink
         if let selection { editor.setSelectedRange(selection) }
     }
     @objc func showTest() {
-        model.cancel("테스트 필드를 열었습니다.")
+        model.cancel(L10n.text("testField.opened"))
         if testWindow == nil {
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 394), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-            window.title = "Blaaa 전용 테스트 필드"; window.isReleasedWhenClosed = false
+            window.title = L10n.text("testField.window"); window.isReleasedWhenClosed = false
             window.contentMinSize = NSSize(width: 395, height: 300)
             let scroll = NSScrollView(frame: NSRect(x: 20, y: 20, width: 520, height: 260)); scroll.autoresizingMask = [.width, .height]; scroll.hasVerticalScroller = true
             scroll.frame.size.height = 215
             let text = CompanionTestEditor(frame: scroll.bounds); text.isRichText = false; text.font = .systemFont(ofSize: 18)
-            text.string = "설정에서 선택한 Option을 길게 누르고 말해 보세요. 기본은 왼쪽 Option입니다.\n"; text.setAccessibilityIdentifier("OptionTalkDedicatedTestField")
+            text.string = L10n.text("testField.prompt") + "\n"; text.setAccessibilityIdentifier("OptionTalkDedicatedTestField")
             text.setSelectedRange(NSRange(location: text.string.utf16.count, length: 0))
             testEditor = text
             scroll.documentView = text; window.contentView?.addSubview(scroll); window.center(); testWindow = window
-            let check = NSButton(title: "앱의 실제 AX 입력 경로 검사 · 녹음 없음", target: self, action: #selector(checkDedicatedTarget))
+            let check = NSButton(title: L10n.text("testField.axCheck"), target: self, action: #selector(checkDedicatedTarget))
             check.frame = NSRect(x: 20, y: 250, width: 520, height: 30); check.autoresizingMask = [.width, .minYMargin]
             window.contentView?.addSubview(check)
             let phone = NSHostingView(rootView: companionControls(inTestWindow: true))
@@ -306,7 +312,7 @@ import BlaaaCompanionLink
     }
     @objc func checkDedicatedTarget() {
         guard let window = testWindow, let field = testEditor else { return }
-        model.cancel("전용 AX 검사 시작")
+        model.cancel(L10n.text("testField.axStart"))
         NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil); window.makeFirstResponder(field)
         field.setSelectedRange(NSRange(location: field.string.utf16.count, length: 0))
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [self] in
@@ -316,17 +322,17 @@ import BlaaaCompanionLink
                     defer { target.stopObserving() }
                     guard target.pid == ProcessInfo.processInfo.processIdentifier,
                           AX.get(target.element, kAXIdentifierAttribute) as? String == "OptionTalkDedicatedTestField" else {
-                        throw TalkError("전용 필드 포커스가 아니어서 자체 검사를 중단했습니다.")
+                        throw TalkError(L10n.text("testField.axFocus"))
                     }
                     let details = AX.describe(target.element)
                     target.stopObserving()
-                    let marker = " [Blaaa AX 경로 확인]"
+                    let marker = L10n.text("testField.axMarker")
                     guard case .inserted = await target.insert(marker, allowPaste: false),
                           field.string.hasSuffix(marker) else {
-                        throw TalkError("AX 삽입 후 전용 필드 읽기 검증에 실패했습니다.")
+                        throw TalkError(L10n.text("testField.axVerify"))
                     }
-                    model.reportDedicatedCheck("실제 AX 캡처·삽입·읽기 검사 통과 · \(details)", passed: true)
-                } catch { model.reportDedicatedCheck("전용 AX 검사 실패: \(error.localizedDescription)", passed: false) }
+                    model.reportDedicatedCheck(L10n.text("testField.axPass", details), passed: true)
+                } catch { model.reportDedicatedCheck(L10n.text("testField.axFail", error.localizedDescription), passed: false) }
             }
         }
     }
@@ -339,7 +345,14 @@ import BlaaaCompanionLink
 MainActor.assumeIsolated {
     let app = NSApplication.shared
     let fixture = CommandLine.arguments.dropFirst().contains { $0.hasPrefix("--") && $0.hasSuffix("-fixture") }
-    let delegate = AppDelegate(model: AppModel(dictionaryURL: fixture ? nil : DictionaryStore.localURL))
+    let delegate: AppDelegate
+    if CommandLine.arguments.contains("--localization-fixture") {
+        guard let preferences = UserDefaults(suiteName: "Blaaa.LocalizationFixture.\(UUID())") else { exit(1) }
+        let model = AppModel(preferences: preferences, useNano: false, recordingCue: { _ in })
+        delegate = AppDelegate(model: model, companionStore: LocalizationFixtureCheck.EmptyStore())
+    } else {
+        delegate = AppDelegate(model: AppModel(dictionaryURL: fixture ? nil : DictionaryStore.localURL))
+    }
     app.delegate = delegate
     app.run()
     withExtendedLifetime(delegate) {}

@@ -56,8 +56,7 @@ struct SettingsView: View {
                                 categoryIcon(section)
                                 Text(section.title)
                                     .font(.system(size: 13, weight: selected ? .semibold : .medium))
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.9)
+                                    .fixedSize(horizontal: false, vertical: true)
                                 Spacer(minLength: 0)
                             }
                             .padding(.horizontal, 7)
@@ -80,7 +79,7 @@ struct SettingsView: View {
     private var search: some View {
         HStack(spacing: 7) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
-            TextField("설정 검색…", text: $navigation.query)
+            TextField(L10n.text("settings.search.placeholder"), text: $navigation.query)
                 .textFieldStyle(.plain)
                 .focused($searchFocused)
                 .accessibilityIdentifier("BlaaaSettingsSearch")
@@ -94,7 +93,7 @@ struct SettingsView: View {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("검색어 지우기")
+                .accessibilityLabel(L10n.text("settings.search.clear"))
             }
         }
         .padding(.horizontal, 10)
@@ -105,7 +104,7 @@ struct SettingsView: View {
                 .allowsHitTesting(false)
         }
         .background {
-            Button("설정 검색") { searchFocused = true }
+            Button(L10n.text("settings.search.action")) { searchFocused = true }
                 .keyboardShortcut("f", modifiers: .command)
                 .opacity(0)
                 .allowsHitTesting(false)
@@ -117,10 +116,10 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 HStack(spacing: 0) {
-                    historyButton("뒤로", symbol: "chevron.left", id: "Back",
+                    historyButton(L10n.text("navigation.back"), symbol: "chevron.left", id: "Back",
                                   enabled: navigation.canGoBack, action: navigation.back)
                     Rectangle().fill(separator).frame(width: 1, height: 14)
-                    historyButton("앞으로", symbol: "chevron.right", id: "Forward",
+                    historyButton(L10n.text("navigation.forward"), symbol: "chevron.right", id: "Forward",
                                   enabled: navigation.canGoForward, action: navigation.forward)
                 }
                 .background(.primary.opacity(dark ? 0.075 : 0.055), in: Capsule())
@@ -133,7 +132,7 @@ struct SettingsView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
-                        Text(searching ? "검색 결과" : navigation.destination.section.title)
+                        Text(searching ? L10n.text("settings.search.results") : navigation.destination.section.title)
                             .font(.system(size: 22, weight: .semibold))
                             .accessibilityAddTraits(.isHeader)
                             .id("top")
@@ -199,7 +198,7 @@ struct SettingsView: View {
 
     @ViewBuilder private var searchResults: some View {
         if results.isEmpty {
-            Text("일치하는 설정이 없습니다.")
+            Text(L10n.text("settings.search.empty"))
                 .foregroundStyle(.secondary)
         } else {
             group {
@@ -223,7 +222,7 @@ struct SettingsView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityIdentifier("BlaaaSettingsResult.\(result.title)")
+                    .accessibilityIdentifier("BlaaaSettingsResult.\(result.id)")
                 }
             }
         }
@@ -274,10 +273,10 @@ struct SettingsView: View {
     private var dictation: some View {
         VStack(alignment: .leading, spacing: 16) {
             group {
-                row("누르고 말하기", caption: "길게 누르는 동안 녹음하고 놓는 순간의 커서에 입력합니다.") {
-                    Picker("누르고 말하기", selection: $model.shortcut) {
-                        Text("왼쪽 Option").tag(OptionSide.left)
-                        Text("오른쪽 Option").tag(OptionSide.right)
+                row(L10n.text("settings.shortcut"), caption: L10n.text("settings.shortcut.detail")) {
+                    Picker(L10n.text("settings.shortcut"), selection: $model.shortcut) {
+                        Text(L10n.text("shortcut.left")).tag(OptionSide.left)
+                        Text(L10n.text("shortcut.right")).tag(OptionSide.right)
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
@@ -287,8 +286,8 @@ struct SettingsView: View {
                 }
                 .id(SettingsGroup.shortcut)
                 divider
-                row("웹 입력 호환", caption: "웹 입력란에는 클립보드로 붙여넣습니다. 다른 입력란에서는 직접 입력을 지원하지 않을 때 사용합니다.") {
-                    Toggle("웹 입력 호환", isOn: $model.allowPaste)
+                row(L10n.text("settings.webPaste"), caption: L10n.text("settings.webPaste.detail")) {
+                    Toggle(L10n.text("settings.webPaste"), isOn: $model.allowPaste)
                         .toggleStyle(.switch)
                         .labelsHidden()
                         .disabled(model.busy)
@@ -296,7 +295,7 @@ struct SettingsView: View {
                 }
                 .id(SettingsGroup.insertion)
             }
-            Text("녹음 및 상태").font(.system(size: 14, weight: .semibold)).accessibilityAddTraits(.isHeader)
+            Text(L10n.text("settings.recording")).font(.system(size: 14, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 .padding(.leading, 2)
             group {
                 HStack(alignment: .center, spacing: 12) {
@@ -307,12 +306,12 @@ struct SettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                     if model.busy {
-                        Button("취소") { model.cancel() }
+                        Button(L10n.text("action.cancel")) { model.cancel() }
                             .accessibilityIdentifier("BlaaaSettingsCancel")
                     }
                     HoldToTalkButton(action: hold)
                         .frame(width: 146, height: 29)
-                        .help("누르고 있는 동안 녹음합니다. 놓는 순간의 입력 커서를 사용합니다.")
+                        .help(L10n.text("recording.help"))
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
@@ -327,20 +326,20 @@ struct SettingsView: View {
 
     private var models: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("음성 인식은 기기에서 실행됩니다. 모델 다운로드에는 인터넷이 필요합니다.")
+            Text(L10n.text("models.detail"))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             group {
-                row("Cohere Nano 사용", caption: model.nanoStatus) {
-                    Toggle("Cohere Nano 사용", isOn: $model.useNano)
+                row(L10n.text("models.useNano"), caption: model.nanoStatus) {
+                    Toggle(L10n.text("models.useNano"), isOn: $model.useNano)
                         .toggleStyle(.switch).labelsHidden().disabled(model.busy)
                         .accessibilityIdentifier("BlaaaSettingsUseNano")
                 }
             }
             .id(SettingsGroup.nano)
             group {
-                row("Apple 인식 언어") {
-                    Picker("Apple 인식 언어", selection: $model.locale) {
+                row(L10n.text("models.appleLanguage")) {
+                    Picker(L10n.text("models.appleLanguage"), selection: $model.locale) {
                         Text("한국어").tag("ko-KR")
                         Text("English").tag("en-US")
                     }
@@ -350,8 +349,8 @@ struct SettingsView: View {
                     .accessibilityIdentifier("BlaaaSettingsLocale")
                 }
                 divider
-                row("Apple 모델", caption: model.modelStatus) {
-                    Button(model.preparingModel ? "모델 준비 중…" : "모델 준비") {
+                row(L10n.text("models.appleModel"), caption: model.modelStatus) {
+                    Button(model.preparingModel ? L10n.text("models.preparing") : L10n.text("models.prepare")) {
                         Task { await model.checkModel(download: true) }
                     }
                     .disabled(model.preparingModel || model.busy)
@@ -364,8 +363,8 @@ struct SettingsView: View {
 
     private var dictionarySettings: some View {
         group {
-            row("사용자 사전", caption: "받아쓰기에 사용할 표기와 발음을 관리합니다.") {
-                Button("사전 열기") { model.openDictionary?(.browse) }
+            row(L10n.text("settings.dictionary"), caption: L10n.text("dictionary.settings.detail")) {
+                Button(L10n.text("dictionary.open")) { model.openDictionary?(.browse) }
                     .disabled(model.busy)
                     .accessibilityIdentifier("BlaaaUserDictionarySettings")
             }
@@ -376,20 +375,20 @@ struct SettingsView: View {
     private var permissions: some View {
         VStack(alignment: .leading, spacing: 16) {
             group {
-                permission("마이크", granted: model.microphone, action: model.requestMicrophone)
+                permission(L10n.text("permissions.microphone"), granted: model.microphone, action: model.requestMicrophone)
                 divider
                 permission(model.accessibilityLabel, granted: model.accessibility, action: model.requestAccessibility)
                 divider
-                permission("입력 모니터링", granted: model.inputMonitoring, action: model.requestInput)
+                permission(L10n.text("permissions.inputMonitoring"), granted: model.inputMonitoring, action: model.requestInput)
             }
             .id(SettingsGroup.permissions)
 
             group {
-                row("키 감시") { Button("다시 연결") { model.reconnect() } }
+                row(L10n.text("permissions.keyMonitoring")) { Button(L10n.text("permissions.reconnect")) { model.reconnect() } }
                 divider
-                row("전용 테스트 필드") { Button("열기") { model.showTestField?() } }
+                row(L10n.text("testField.title")) { Button(L10n.text("action.open")) { model.showTestField?() } }
                 divider
-                DisclosureGroup("권한 진단", isExpanded: $showDiagnostics) {
+                DisclosureGroup(L10n.text("permissions.diagnostics"), isExpanded: $showDiagnostics) {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(model.keyReceipt)
                         Text(model.permissionDiagnostic)
@@ -397,12 +396,12 @@ struct SettingsView: View {
                             .textSelection(.enabled)
                         if !model.sessionEvents.isEmpty { Text(model.sessionEvents.joined(separator: "\n")) }
                         if !model.accessibility || !model.inputMonitoring {
-                            Text("설정에서 권한이 켜져 있는데 검사 결과가 false이면 이 경로의 앱을 다시 등록해 주세요.")
+                            Text(L10n.text("permissions.reregister"))
                                 .foregroundStyle(.secondary)
                         }
-                        HStack {
-                            Button("지금 권한 확인") { model.reconnect() }
-                            Button("키 처리 자체 검사 · 녹음 없음") { model.checkShortcut() }.disabled(model.busy)
+                        ViewThatFits(in: .horizontal) {
+                            HStack { diagnosticButtons }
+                            VStack(alignment: .leading) { diagnosticButtons }
                         }
                     }
                     .font(.caption)
@@ -417,13 +416,18 @@ struct SettingsView: View {
         }
     }
 
+    @ViewBuilder private var diagnosticButtons: some View {
+        Button(L10n.text("permissions.checkNow")) { model.reconnect() }
+        Button(L10n.text("permissions.keyTest")) { model.checkShortcut() }.disabled(model.busy)
+    }
+
     private func permission(_ name: String, granted: Bool, action: @escaping () -> Void) -> some View {
-        row(name, caption: granted ? nil : "허용 필요") {
+        row(name, caption: granted ? nil : L10n.text("permissions.required")) {
             if granted {
-                Label("허용됨", systemImage: "checkmark.circle.fill")
+                Label(L10n.text("permissions.granted"), systemImage: "checkmark.circle.fill")
                     .foregroundStyle(.secondary)
             } else {
-                Button("허용", action: action).accessibilityLabel("\(name) 허용")
+                Button(L10n.text("permissions.allow"), action: action).accessibilityLabel(L10n.text("permissions.allowNamed", name))
             }
         }
     }
@@ -438,25 +442,25 @@ struct SettingsView: View {
     private func transcript(_ result: FinalTranscript) -> some View {
         let showingRaw = rawTranscriptID == result.id
         return VStack(alignment: .leading, spacing: 9) {
-            Text("마지막 전사").fontWeight(.medium).accessibilityAddTraits(.isHeader)
+            Text(L10n.text("transcript.last")).fontWeight(.medium).accessibilityAddTraits(.isHeader)
             ScrollView {
                 transcriptText(result, showingRaw: showingRaw)
             }
             .frame(height: 76)
-            .accessibilityLabel("인식한 텍스트")
+            .accessibilityLabel(L10n.text("transcript.accessibility"))
             if !result.corrections.isEmpty {
                 HStack {
-                    Text("사전 적용 \(result.corrections.count)곳")
+                    Text(L10n.text("transcript.correctionCount", Int64(result.corrections.count)))
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
-                    Button(showingRaw ? "수정본 보기" : "원문 보기") {
+                    Button(showingRaw ? L10n.text("transcript.showCorrected") : L10n.text("transcript.showOriginal")) {
                         rawTranscriptID = showingRaw ? nil : result.id
                     }
                 }
                 if !model.busy {
                     let ids = Set(result.corrections.map(\.entryID))
                     let entries = model.dictionary.entries.filter { ids.contains($0.id) }
-                    Menu("적용 항목 편집") {
+                    Menu(L10n.text("transcript.editMatches")) {
                         ForEach(entries, id: \.id) { item in
                             Button(item.spelling) { model.openDictionary?(.edit(item.id)) }
                         }
@@ -467,11 +471,11 @@ struct SettingsView: View {
             }
             if !model.busy {
                 HStack {
-                    Button("텍스트 복사") {
+                    Button(L10n.text("transcript.copy")) {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(result.corrected, forType: .string)
                     }
-                    Button("사전에 추가") { model.openDictionary?(.selectAlias(result.id)) }
+                    Button(L10n.text("transcript.addEntry")) { model.openDictionary?(.selectAlias(result.id)) }
                 }
             }
         }

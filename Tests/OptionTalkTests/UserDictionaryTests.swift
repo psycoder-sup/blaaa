@@ -146,7 +146,7 @@ final class DictionaryExperienceTests: XCTestCase {
         let delegate = AppDelegate(model: model, presentDictionary: { presentations.append($0) })
         let menu = NSMenu()
         delegate.configureDictionaryAccess(in: menu)
-        let item = try XCTUnwrap(menu.item(withTitle: "사용자 사전"))
+        let item = try XCTUnwrap(menu.item(withTitle: L10n.text("settings.dictionary")))
         XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
         let window = try XCTUnwrap(delegate.dictionaryWindow)
         model.openDictionary?(.selectAlias(transcript.id))

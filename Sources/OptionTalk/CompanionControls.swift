@@ -17,7 +17,7 @@ struct CompanionControls: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
-                Label("iPhone Companion", systemImage: "iphone")
+                Label(L10n.text("settings.companion"), systemImage: "iphone")
                     .font(.subheadline.weight(.semibold))
                 Text(receiver.status)
                     .font(.caption)
@@ -25,10 +25,10 @@ struct CompanionControls: View {
                     .accessibilityIdentifier("BlaaaCompanionStatus")
             }
             HStack(spacing: 6) {
-                Button(receiver.enabled ? "Turn receiver off" : "Turn receiver on", action: toggle)
+                Button(receiver.enabled ? L10n.text("companion.turnOff") : L10n.text("companion.turnOn"), action: toggle)
                     .accessibilityIdentifier("BlaaaCompanionToggle")
                 if receiver.enabled {
-                    Button("Show pairing code", action: showCode)
+                    Button(L10n.text("companion.showCode"), action: showCode)
                         .accessibilityIdentifier("BlaaaCompanionShowCode")
                 }
             }
@@ -39,7 +39,7 @@ struct CompanionControls: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     if receiver.canForget {
-                        Button("Forget Device", role: .destructive, action: forget)
+                        Button(L10n.text("companion.forget"), role: .destructive, action: forget)
                             .accessibilityIdentifier("BlaaaCompanionForget")
                     }
                 }
@@ -67,12 +67,12 @@ struct CompanionSettingsRows: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("iPhone 수신기").fontWeight(.medium)
+                    Text(L10n.text("companion.receiver")).fontWeight(.medium)
                     Text(receiver.status).font(.caption).foregroundStyle(.secondary)
                         .accessibilityIdentifier("BlaaaCompanionStatus")
                 }
                 Spacer(minLength: 8)
-                Button(receiver.enabled ? "Turn receiver off" : "Turn receiver on", action: controls.toggle)
+                Button(receiver.enabled ? L10n.text("companion.turnOff") : L10n.text("companion.turnOn"), action: controls.toggle)
                     .accessibilityIdentifier("BlaaaCompanionToggle")
             }
             .padding(14)
@@ -80,9 +80,9 @@ struct CompanionSettingsRows: View {
             if receiver.pairingCode != nil {
                 divider
                 HStack {
-                    Text("페어링 코드").fontWeight(.medium)
+                    Text(L10n.text("companion.code")).fontWeight(.medium)
                     Spacer()
-                    Button("Show pairing code", action: controls.showCode)
+                    Button(L10n.text("companion.showCode"), action: controls.showCode)
                         .accessibilityIdentifier("BlaaaCompanionShowCode")
                 }
                 .padding(14)
@@ -93,7 +93,7 @@ struct CompanionSettingsRows: View {
                     Text(receiver.rememberStatus).font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     if receiver.canForget {
-                        Button("Forget Device", role: .destructive, action: controls.forget)
+                        Button(L10n.text("companion.forget"), role: .destructive, action: controls.forget)
                             .accessibilityIdentifier("BlaaaCompanionForget")
                     }
                 }

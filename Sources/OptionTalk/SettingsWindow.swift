@@ -3,13 +3,13 @@ import SwiftUI
 
 @MainActor final class SettingsWindow {
     let window: NSWindow
-    private let navigation = SettingsNavigation()
+    let navigation = SettingsNavigation()
 
     init(model: AppModel, companion: CompanionControls, hold: @escaping (Bool) -> Void) {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 822, height: 690),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                           backing: .buffered, defer: false)
-        window.title = "Blaaa 설정"
+        window.title = L10n.text("settings.title")
         window.setAccessibilityIdentifier("BlaaaSettingsWindow")
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
@@ -38,15 +38,8 @@ import SwiftUI
 enum SettingsSection: String, CaseIterable {
     case dictation, models, dictionary, permissions, companion
 
-    var title: String {
-        switch self {
-        case .dictation: return "받아쓰기"
-        case .models: return "음성 모델"
-        case .dictionary: return "사용자 사전"
-        case .permissions: return "권한 및 진단"
-        case .companion: return "iPhone Companion"
-        }
-    }
+    var titleKey: String { "settings.\(rawValue)" }
+    var title: String { L10n.text(titleKey) }
 
     var symbol: String {
         switch self {
@@ -55,16 +48,6 @@ enum SettingsSection: String, CaseIterable {
         case .dictionary: return "character.book.closed"
         case .permissions: return "hand.raised"
         case .companion: return "iphone"
-        }
-    }
-
-    var searchTerms: String {
-        switch self {
-        case .dictation: return "dictation recording"
-        case .models: return "voice speech models recognition"
-        case .dictionary: return "user dictionary vocabulary"
-        case .permissions: return "permissions diagnostics privacy"
-        case .companion: return "아이폰 기기 연결"
         }
     }
 }
@@ -89,42 +72,46 @@ struct SettingsDestination: Equatable {
 }
 
 struct SettingsSearchResult: Identifiable {
-    let title: String
-    let keywords: String
+    let id: String
     let destination: SettingsDestination
-    var id: String { title }
+    var title: String { L10n.text(id) }
+
+    private var searchableText: String {
+        [L10n.searchText(id), L10n.searchText(id + ".search"),
+         L10n.searchText(destination.section.titleKey)].joined(separator: " ")
+    }
 
     static func find(_ query: String, hasTranscript: Bool, hasCorrections: Bool) -> [Self] {
         let terms = query.split(whereSeparator: \.isWhitespace)
         guard !terms.isEmpty else { return [] }
         let sections = SettingsSection.allCases.map {
-            Self(title: $0.title, keywords: $0.searchTerms, destination: .init(section: $0))
+            Self(id: $0.titleKey, destination: .init(section: $0))
         }
-        var controls: [(String, String, SettingsGroup)] = [
-            ("녹음 및 상태", "hold to talk microphone cancel 여기를 누른 채 말하기 취소 상태", .session),
-            ("누르고 말하기", "keyboard shortcut hotkey 단축키 왼쪽 오른쪽 Option ⌥", .shortcut),
-            ("웹 입력 호환", "browser paste clipboard 클립보드 붙여넣기 입력", .insertion),
-            ("Cohere Nano 사용", "engine local transcribe 모델", .nano),
-            ("Apple 인식 언어", "language 한국어 English locale", .apple),
-            ("모델 준비", "download install preload 다운로드 설치", .apple),
-            ("마이크", "microphone audio privacy permission access 권한", .permissions),
-            ("손쉬운 사용", "Accessibility Device Control and Data Access 접근성 권한", .permissions),
-            ("입력 모니터링", "input monitoring keys 권한", .permissions),
-            ("키 감시", "reconnect key event 키 감시 다시 연결 전용 테스트 필드 test field", .diagnostics),
-            ("권한 진단", "check 권한 확인 키 처리 자체 검사", .diagnosticDetails),
-            ("iPhone 수신기", "receiver pair pairing code forget device Local Network 기기 연결 코드", .companion)
+        var controls: [(String, SettingsGroup)] = [
+            ("settings.recording", .session),
+            ("settings.shortcut", .shortcut),
+            ("settings.webPaste", .insertion),
+            ("models.useNano", .nano),
+            ("models.appleLanguage", .apple),
+            ("models.prepare", .apple),
+            ("permissions.microphone", .permissions),
+            ("permissions.accessibility", .permissions),
+            ("permissions.inputMonitoring", .permissions),
+            ("permissions.keyMonitoring", .diagnostics),
+            ("permissions.diagnostics", .diagnosticDetails),
+            ("companion.receiver", .companion)
         ]
         if hasTranscript {
-            controls.append(("마지막 전사", "last transcript copy text 텍스트 복사 사전에 추가", .session))
+            controls.append(("transcript.last", .session))
         }
         if hasCorrections {
-            controls.append(("사전 적용 내역", "raw original corrected 원문 수정본 적용 항목 편집", .session))
+            controls.append(("transcript.corrections", .session))
         }
         let entries = sections + controls.map {
-            Self(title: $0.0, keywords: $0.1, destination: .init(section: $0.2.section, group: $0.2))
+            Self(id: $0.0, destination: .init(section: $0.1.section, group: $0.1))
         }
         return entries.filter { entry in
-            let searchable = "\(entry.title) \(entry.keywords) \(entry.destination.section.title)"
+            let searchable = entry.searchableText
             return terms.allSatisfy { term in
                 searchable.range(of: term, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]) != nil
             }

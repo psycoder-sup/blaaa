@@ -42,16 +42,16 @@ struct OverlayView: View {
     }
 
     private var chipState: String {
-        if case .preparing = model.machine.phase { return "마이크 준비 중" }
-        if model.recording { return "듣는 중" }
-        if model.busy { return model.text.isEmpty ? "처리 중" : "정리 중" }
-        if !model.text.isEmpty { return "텍스트 보기" }
-        if model.error || !model.permissions.missing(accessibilityLabel: model.accessibilityLabel).isEmpty {
-            return "확인 필요"
+        if case .preparing = model.machine.phase { return L10n.text("indicator.preparingMic") }
+        if model.recording { return L10n.text("indicator.listening") }
+        if model.busy { return model.text.isEmpty ? L10n.text("indicator.processing") : L10n.text("indicator.finishing") }
+        if !model.text.isEmpty { return L10n.text("indicator.showText") }
+        if model.error || !model.permissions.ready {
+            return L10n.text("indicator.attention")
         }
-        if model.preparingModel { return "준비 중" }
-        if !model.modelReady { return "모델 준비" }
-        return "대기 중"
+        if model.preparingModel { return L10n.text("indicator.preparing") }
+        if !model.modelReady { return L10n.text("models.prepare") }
+        return L10n.text("indicator.idle")
     }
 
     var body: some View {
@@ -88,7 +88,7 @@ struct OverlayView: View {
     private var panelContent: some View {
         if showsClipboardNotice {
             let shape = RoundedRectangle(cornerRadius: 14)
-            Text("클립보드에 복사했어요. ⌘V로 붙여넣으세요.")
+            Text(L10n.text("indicator.clipboard"))
                 .font(.system(size: 14, weight: .medium))
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 12)

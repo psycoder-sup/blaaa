@@ -20,6 +20,9 @@ class BuildScriptSafetyTests(unittest.TestCase):
         (self.root / "Resources/Info.plist").write_text("test plist")
         self.icon = self.root / "Resources/Blaaa.icns"
         self.icon.write_bytes(b"test icon")
+        for language in ("en", "ko"):
+            name = f"{language}.lproj"
+            shutil.copytree(ROOT / "Resources" / name, self.root / "Resources" / name)
         (self.root / "build/swift/release/OptionTalk").write_text("new executable")
         self.old = self.root / "build/OptionTalk.app/Contents/MacOS/OptionTalk"
         self.old.write_text("existing granted app")
@@ -100,6 +103,26 @@ class BuildScriptSafetyTests(unittest.TestCase):
         updated = self.run_build()
         self.assertEqual(updated.returncode, 0, updated.stderr)
         self.assertEqual(bundled_icon.read_bytes(), self.icon.read_bytes())
+
+
+    def test_localizations_are_packaged_and_invalidate_bundle_fingerprint(self):
+        first = self.run_build()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        for language in ("en", "ko"):
+            for filename in ("Localizable.strings", "InfoPlist.strings"):
+                relative = Path("Resources") / f"{language}.lproj" / filename
+                bundled = self.old.parents[1] / relative
+                self.assertEqual(bundled.read_bytes(), (self.root / relative).read_bytes())
+
+        updated_strings = self.root / "Resources/en.lproj/Localizable.strings"
+        before = updated_strings.read_bytes()
+        updated_strings.write_text('"menu.settings" = "Updated Settings";\n')
+        bundled = self.old.parents[1] / "Resources/en.lproj/Localizable.strings"
+        self.assertNotEqual(self.run_build(PROCESS_STATUS="0").returncode, 0)
+        self.assertEqual(bundled.read_bytes(), before)
+        updated = self.run_build()
+        self.assertEqual(updated.returncode, 0, updated.stderr)
+        self.assertEqual(bundled.read_bytes(), updated_strings.read_bytes())
 
 
 if __name__ == "__main__":

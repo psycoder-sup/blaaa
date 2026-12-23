@@ -53,7 +53,7 @@ actor NanoSpeechRuntime {
             )
             try Task.checkCancellation()
             if final && result.cappedWindows > 0 {
-                throw TalkError("음성 인식 길이 한도를 초과했습니다. 짧게 나누어 말해 주세요.")
+                throw TalkError(L10n.text("nano.tooLong"))
             }
             return result.text.trimmingCharacters(in: .whitespacesAndNewlines)
         }
@@ -85,7 +85,7 @@ final class NanoAudioInput: @unchecked Sendable {
               let output = AVAudioFormat(standardFormatWithSampleRate: Double(NanoSpeechRuntime.sampleRate), channels: 1),
               let converter = AVAudioConverter(from: format, to: output),
               let converted = AVAudioPCMBuffer(pcmFormat: output, frameCapacity: 4096) else {
-            throw TalkError("오디오 입력 형식을 변환할 수 없습니다.")
+            throw TalkError(L10n.text("nano.noConversion"))
         }
         self.converter = converter
         self.converted = converted
@@ -126,7 +126,7 @@ final class NanoAudioInput: @unchecked Sendable {
             }
             if status == .error {
                 ended = true
-                continuation.finish(throwing: error.map { $0 as Error } ?? TalkError("오디오 변환에 실패했습니다."))
+                continuation.finish(throwing: error.map { $0 as Error } ?? TalkError(L10n.text("nano.conversionFailed")))
                 return
             }
             if let channel = converted.floatChannelData?[0], converted.frameLength > 0 {
@@ -209,7 +209,7 @@ final class NanoAudioInput: @unchecked Sendable {
     private func waitForInput() async throws {
         let deadline = ContinuousClock.now + .seconds(3)
         while samples.isEmpty {
-            guard ContinuousClock.now < deadline else { throw TalkError("마이크에서 오디오가 들어오지 않았습니다.") }
+            guard ContinuousClock.now < deadline else { throw TalkError(L10n.text("nano.noInput")) }
             try await Task.sleep(for: .milliseconds(20))
         }
     }
@@ -222,7 +222,7 @@ final class NanoAudioInput: @unchecked Sendable {
                 for try await chunk in source.stream {
                     guard let self, !Task.isCancelled else { return }
                     guard samples.count + chunk.count <= Self.captureLimit else {
-                        throw TalkError("2분 제한을 넘어 녹음을 취소했습니다.")
+                        throw TalkError(L10n.text("nano.recordingLimit"))
                     }
                     samples.append(contentsOf: chunk)
                     schedulePreview(update: update, onFailure: onFailure)

@@ -36,7 +36,7 @@ import Network
     private var expiration: Task<Void, Never>?
     private var workspaceObservers: [NSObjectProtocol] = []
 
-    @Published private(set) var status = "Off"
+    @Published private(set) var status = L10n.text("companion.off")
     @Published private(set) var canForget = false
     @Published private(set) var rememberStatus = ""
     private(set) var pairingCode: PairingCode?
@@ -67,18 +67,18 @@ import Network
         let listener = try makeListener(parameters: code.parameters(), name: code.serviceName)
         self.listener = listener
         pairingCode = code
-        status = "Starting…"
+        status = L10n.text("companion.starting")
         listener.stateUpdateHandler = { [weak self, weak listener] state in
             MainActor.assumeIsolated {
                 guard let self, let listener, self.listener === listener else { return }
                 switch state {
                 case .ready:
-                    if self.peer == nil { self.status = "Ready to pair" }
+                    if self.peer == nil { self.status = L10n.text("companion.ready") }
                 case .failed, .cancelled:
                     self.stop()
-                    self.status = "Unavailable · check Local Network access"
+                    self.status = L10n.text("companion.unavailable")
                 case .waiting:
-                    if self.peer == nil { self.status = "Waiting · check Local Network access" }
+                    if self.peer == nil { self.status = L10n.text("companion.waiting") }
                 default:
                     break
                 }
@@ -117,7 +117,7 @@ import Network
         let channels = Array(candidates.values)
         for channel in channels { channel.close() }
         invalidateCaret()
-        status = "Off"
+        status = L10n.text("companion.off")
     }
 
     var port: NWEndpoint.Port? { boundPort(of: listener) }
@@ -141,11 +141,11 @@ import Network
         do {
             remembered = try store.load()
             canForget = remembered != nil
-            rememberStatus = canForget ? "iPhone remembered" : ""
+            rememberStatus = canForget ? L10n.text("companion.remembered") : ""
         } catch {
             remembered = nil
             canForget = true
-            rememberStatus = "Couldn’t read remembered iPhone from Keychain"
+            rememberStatus = L10n.text("companion.keychainRead")
         }
     }
 
@@ -161,7 +161,7 @@ import Network
                     switch state {
                     case .failed, .cancelled:
                         self.rememberedListener = nil
-                        self.rememberStatus = "Remembered iPhone unavailable · restart the receiver"
+                        self.rememberStatus = L10n.text("companion.rememberedUnavailable")
                     default:
                         break
                     }
@@ -176,7 +176,7 @@ import Network
             }
             listener.start(queue: .main)
         } catch {
-            rememberStatus = "Remembered iPhone unavailable · restart the receiver"
+            rememberStatus = L10n.text("companion.rememberedUnavailable")
         }
     }
 
@@ -185,7 +185,7 @@ import Network
         let id = remembered?.id
         let connectedPeer = peerCredentialID == id && id != nil ? peer : nil
         if eraseRemembered() {
-            rememberStatus = "Device forgotten on Mac"
+            rememberStatus = L10n.text("companion.forgotMac")
         }
         guard let id, let connectedPeer else { return }
         awaitRevocation(of: id, from: connectedPeer)
@@ -202,7 +202,7 @@ import Network
             return true
         } catch {
             canForget = true
-            rememberStatus = "Couldn’t remove Keychain item · retry Forget Device"
+            rememberStatus = L10n.text("companion.keychainRemove")
             return false
         }
     }
@@ -227,7 +227,7 @@ import Network
             self.peerCredentialID = credentialID
             self.canEnrollPeer = credentialID == nil
             self.gate = ReleaseGate()
-            self.status = "iPhone connected"
+            self.status = L10n.text("companion.connected")
             for candidate in Array(self.candidates.values) where candidate !== channel { candidate.close() }
             channel.send(.ready)
         }
@@ -240,7 +240,7 @@ import Network
             self.canEnrollPeer = false
             self.awaitingRevocation = nil
             self.invalidateCaret()
-            self.status = self.enabled ? "Ready to pair" : "Off"
+            self.status = self.enabled ? L10n.text("companion.ready") : L10n.text("companion.off")
         }
         channel.onMessage = { [weak self, weak channel] message in
             guard let self, let channel, self.peer === channel else { return }
@@ -253,7 +253,7 @@ import Network
         if let id = awaitingRevocation {
             switch message {
             case .revoked(id):
-                if !canForget { rememberStatus = "Device forgotten on Mac and iPhone" }
+                if !canForget { rememberStatus = L10n.text("companion.forgotBoth") }
                 channel.close()
             case .revoke(id) where !canForget:
                 if channel.send(.revoked(id), thenClose: true) { channel.close(after: .seconds(3)) }
@@ -273,12 +273,12 @@ import Network
                 rememberedListener = nil
                 remembered = device
                 canForget = true
-                rememberStatus = "iPhone remembered"
+                rememberStatus = L10n.text("companion.remembered")
                 peerCredentialID = device.id
                 startRememberedListener()
                 channel.send(.remembered(device))
             } catch {
-                rememberStatus = "Couldn’t save iPhone in Keychain"
+                rememberStatus = L10n.text("companion.keychainSave")
                 channel.send(.rememberUnavailable)
             }
         case .revoke(let id) where id == peerCredentialID && id == remembered?.id:
@@ -286,7 +286,7 @@ import Network
             let removed = eraseRemembered()
             awaitingRevocation = id
             if removed {
-                rememberStatus = "Device forgotten on Mac"
+                rememberStatus = L10n.text("companion.forgotMac")
                 if channel.send(.revoked(id), thenClose: true) {
                     channel.close(after: .seconds(3))
                     return

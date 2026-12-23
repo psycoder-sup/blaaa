@@ -1,6 +1,6 @@
 // swift-tools-version: 6.2
 import PackageDescription
-let package = Package(name: "OptionTalk", platforms: [.macOS("27.0")], products: [
+let package = Package(name: "OptionTalk", defaultLocalization: "en", platforms: [.macOS("27.0")], products: [
     .executable(name: "OptionTalk", targets: ["OptionTalk"])
 ], dependencies: [
     .package(url: "https://github.com/FluidInference/FluidAudio.git", exact: "0.18.7", traits: [])
@@ -8,8 +8,11 @@ let package = Package(name: "OptionTalk", platforms: [.macOS("27.0")], products:
     .target(name: "BlaaaCompanionLink"),
     .testTarget(name: "BlaaaCompanionLinkTests", dependencies: ["BlaaaCompanionLink"]),
     .target(name: "OptionTalkCore"),
+    .target(name: "BlaaaLocalization", path: "Resources",
+            exclude: ["Info.plist", "Blaaa.icns", "Blaaa.png", "Blaaa.svg"],
+            resources: [.process("en.lproj"), .process("ko.lproj")]),
     .executableTarget(name: "OptionTalk", dependencies: [
-        "OptionTalkCore", "BlaaaCompanionLink", .product(name: "FluidAudio", package: "FluidAudio")
+        "OptionTalkCore", "BlaaaCompanionLink", "BlaaaLocalization", .product(name: "FluidAudio", package: "FluidAudio")
     ]),
     .testTarget(name: "OptionTalkTests", dependencies: ["OptionTalk", "BlaaaCompanionLink"]),
     .testTarget(name: "OptionTalkCoreTests", dependencies: ["OptionTalkCore"])

@@ -19,8 +19,8 @@ import OptionTalkCore
     var connected: Bool { tap.map { CGEvent.tapIsEnabled(tap: $0) } ?? false }
     /// Replays modifier packets through the same adapter with recording callbacks disconnected.
     /// This sends no system events, reads no audio, and never inserts text into an app.
-    func selfCheck() -> String {
-        guard !held else { return "키를 놓은 뒤 자체 검사를 실행해 주세요." }
+    func selfCheck() -> (passed: Bool, message: String) {
+        guard !held else { return (false, L10n.text("keys.testReleaseFirst")) }
         let savedHold = onHold; let savedInterruption = onInterruption; let savedSide = side
         var transitions: [Bool] = []; var interrupted = false
         onHold = { transitions.append($0) }; onInterruption = { _ in interrupted = true }
@@ -33,15 +33,16 @@ import OptionTalkCore
             receive(type: .flagsChanged, code: side.keyCode, flags: 0x80000 | other.deviceMask)
             receive(type: .flagsChanged, code: other.keyCode, flags: 0)
         }
-        return transitions == [true, false, true, false] && !interrupted ? "좌·우 Option 이벤트 자체 검사 통과 (녹음·키 전송 없음)" : "Option 이벤트 자체 검사 실패"
+        let passed = transitions == [true, false, true, false] && !interrupted
+        return (passed, L10n.text(passed ? "keys.testPassed" : "keys.testFailed"))
     }
     func select(_ side: OptionSide) {
         self.side = side; gate = OptionKeyGate(side: side); watchdog.reset()
-        onDiagnostic?("단축키: \(side.label), keyCode=\(side.keyCode)")
+        onDiagnostic?(L10n.text("keys.shortcutDiagnostic", side.localizedLabel, String(side.keyCode)))
     }
     func start() -> Bool {
         if tap != nil { return true }
-        guard CGPreflightListenEventAccess() else { onDiagnostic?("이벤트 탭 연결 실패: 입력 모니터링 권한 없음"); return false }
+        guard CGPreflightListenEventAccess() else { onDiagnostic?(L10n.text("keys.tapPermission")); return false }
         let mask = [CGEventType.flagsChanged, .keyDown, .leftMouseDown, .leftMouseUp, .rightMouseDown, .otherMouseDown].reduce(UInt64(0)) { $0 | (1 << $1.rawValue) }
         let callback: CGEventTapCallBack = { _, type, event, context in
             guard let context else { return Unmanaged.passUnretained(event) }
@@ -60,31 +61,31 @@ import OptionTalkCore
             }
             return Unmanaged.passUnretained(event)
         }
-        guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly, eventsOfInterest: mask, callback: callback, userInfo: Unmanaged.passUnretained(self).toOpaque()) else { onDiagnostic?("이벤트 탭 생성 실패: 앱 재실행 또는 입력 모니터링 확인 필요"); return false }
+        guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly, eventsOfInterest: mask, callback: callback, userInfo: Unmanaged.passUnretained(self).toOpaque()) else { onDiagnostic?(L10n.text("keys.tapRestart")); return false }
         self.tap = tap
         source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
-        onDiagnostic?("이벤트 탭 연결 완료 · \(side.label)")
+        onDiagnostic?(L10n.text("keys.tapConnected", side.localizedLabel))
         PipelineDiagnostics.shared.record("TAP_STARTED", fields: ["side": side.rawValue, "enabled": String(connected), "mainThread": String(Thread.isMainThread)])
         return true
     }
     func receive(type: CGEventType, code: Int, flags: UInt64) {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             let interruptedHold = held
-            gate.reset(); watchdog.reset(); onDiagnostic?("이벤트 탭 비활성화: \(type.rawValue)")
-            if interruptedHold { onInterruption?("키 감시가 중단되어 취소했습니다. 다시 눌러 주세요.") }
+            gate.reset(); watchdog.reset(); onDiagnostic?(L10n.text("keys.tapDisabled", String(type.rawValue)))
+            if interruptedHold { onInterruption?(L10n.text("keys.interrupted")) }
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }; return
         }
         if type == .leftMouseUp { onPointerRelease?(); return }
         if type == .flagsChanged {
-            if code == 58 || code == 61 { onDiagnostic?("flagsChanged key=\(code), flags=0x\(String(flags, radix: 16)), 선택=\(side.label)") }
+            if code == 58 || code == 61 { onDiagnostic?(L10n.text("keys.flagsDiagnostic", String(code), String(flags, radix: 16), side.localizedLabel)) }
             if let held = gate.flagsChanged(keyCode: code, rawFlags: flags) {
                 if held { watchdog.pressed(at: ProcessInfo.processInfo.systemUptime) } else { watchdog.reset() }
                 onHold?(held)
             }
         } else if type == .keyDown && code == 53 {
-            onInterruption?("취소했습니다.")
+            onInterruption?(L10n.text("dictation.canceled"))
         } else { onEditorInteraction?() }
     }
     /// Recover a missed release instead of leaving the microphone running indefinitely.
@@ -93,7 +94,7 @@ import OptionTalkCore
         let flags = CGEventSource.flagsState(.combinedSessionState).rawValue
         if watchdog.detectedRelease(held: held, keyDown: keyDown, rawFlags: flags, side: side, time: ProcessInfo.processInfo.systemUptime) {
             gate.reset(); watchdog.reset()
-            onDiagnostic?("해제 감시: keyState=false, flags=0x\(String(flags, radix: 16)), 3회 연속")
+            onDiagnostic?(L10n.text("keys.watchdogDiagnostic", String(flags, radix: 16)))
             onMissedRelease?()
         }
     }

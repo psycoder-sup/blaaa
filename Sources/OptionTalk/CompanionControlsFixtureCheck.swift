@@ -20,14 +20,14 @@ import BlaaaCompanionLink
             let application = AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier)
             let test = try await visibleWindow(window.title, from: application)
 
-            guard app.companion.status == "Off", !app.companion.enabled,
+            guard app.companion.status == L10n.text("companion.off"), !app.companion.enabled,
                   find("BlaaaCompanionShowCode", in: test) == nil else {
                 throw TalkError("Receiver must start off")
             }
 
             try await press("BlaaaCompanionToggle", in: test)
             try await wait("pairing sheet opened and listener ready") {
-                window.attachedSheet != nil && app.companion.status == "Ready to pair"
+                window.attachedSheet != nil && app.companion.status == L10n.text("companion.ready")
             }
             if PairingEnrollment.current.usesLocalPIN {
                 guard let displayed = app.companion.pairingCode?.display,
@@ -55,19 +55,19 @@ import BlaaaCompanionLink
             _ = try await visibleControl("BlaaaCompanionShowCode", in: settings)
             try await press("BlaaaCompanionToggle", in: settings)
             try await wait("both windows reflect off and the code is revoked") {
-                app.companion.status == "Off" && app.companion.pairingCode == nil &&
+                app.companion.status == L10n.text("companion.off") && app.companion.pairingCode == nil &&
                     find("BlaaaCompanionShowCode", in: test) == nil &&
                     find("BlaaaCompanionShowCode", in: settings) == nil
             }
             try await press("BlaaaCompanionToggle", in: settings)
             try await wait("Settings opened its pairing sheet") {
-                settingsWindow.attachedSheet != nil && app.companion.status == "Ready to pair"
+                settingsWindow.attachedSheet != nil && app.companion.status == L10n.text("companion.ready")
             }
             try await press("BlaaaPairingDone", in: settings)
             try await wait("Settings pairing sheet dismissed") { settingsWindow.attachedSheet == nil }
             app.showTest()
             try await press("BlaaaCompanionToggle", in: test)
-            try await wait("test window turned the receiver off") { app.companion.status == "Off" }
+            try await wait("test window turned the receiver off") { app.companion.status == L10n.text("companion.off") }
             print("Companion controls fixture: PASS (Settings and test field, shared on/off, pairing dismissal, caret)")
             return true
         } catch {
