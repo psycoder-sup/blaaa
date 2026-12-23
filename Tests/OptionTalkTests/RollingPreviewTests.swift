@@ -1,8 +1,92 @@
-import CoreGraphics
+import AppKit
 @testable import OptionTalk
 import XCTest
 
 final class RollingPreviewTests: XCTestCase {
+    func testInsertionPointFollowsTheVisibleNativeLineThroughWrapAndScroll() throws {
+        var preview = OverlayPreview()
+        let font = NSFont.systemFont(ofSize: 14, weight: .medium)
+        let start = Date()
+        _ = preview.update("", maximumWidth: 336)
+        XCTAssertNil(preview.size)
+        XCTAssertNil(preview.insertionPoint)
+        let line = "AV fi 한글 👩🏽‍💻"
+        _ = preview.update(line, maximumWidth: 336)
+        let width = (line as NSString).size(withAttributes: [.font: font]).width
+        let first = try XCTUnwrap(preview.insertionPoint)
+        XCTAssertEqual(first.x, 12 + width, accuracy: 1)
+
+        let long = String(repeating: "가나다라마바사아자차카타파하", count: 8)
+        _ = preview.update(String(long.prefix(60)), maximumWidth: 336)
+        let rowsBefore = preview.transcript.rows
+        XCTAssertEqual(rowsBefore.count, 3)
+        var scrolled = ""
+        for count in 61...long.count {
+            scrolled = String(long.prefix(count))
+            _ = preview.update(scrolled, maximumWidth: 336)
+            if preview.transcript.rows.first?.id != rowsBefore[0].id { break }
+        }
+        let last = try XCTUnwrap(preview.transcript.rows.last)
+        XCTAssertEqual(preview.transcript.rows.first?.id, rowsBefore[1].id)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(preview.transcript.scroll).end, start)
+        XCTAssertTrue(scrolled.hasSuffix(last.text))
+        let lastWidth = (last.text as NSString).size(withAttributes: [.font: font]).width
+        let scrolledPoint = try XCTUnwrap(preview.insertionPoint)
+        XCTAssertEqual(scrolledPoint.x, 12 + lastWidth, accuracy: 1)
+        XCTAssertEqual(scrolledPoint.y, first.y + 36, accuracy: 2)
+        XCTAssertFalse(preview.update(scrolled, maximumWidth: 336))
+    }
+
+    func testPreviewStabilityUsesRepeatedSentencesAndAllowsCorrection() {
+        var preview = RollingPreview()
+        XCTAssertFalse(preview.update("먼저 확인합니다. 다음 문장", width: 312))
+        XCTAssertTrue(preview.stableRows.isEmpty)
+        _ = preview.update("먼저 확인합니다. 다음 문장입니다", width: 312)
+        XCTAssertEqual(preview.rows.filter { preview.stableRows.contains($0.id) }.map(\.text), ["먼저 확인합니다."])
+        _ = preview.update("먼저 확인할까요? 다음 문장입니다", width: 312)
+        XCTAssertTrue(preview.stableRows.isEmpty)
+    }
+
+    func testOngoingFadesKeepTheirStartAcrossReflowAndKoreanCorrection() throws {
+        let initial = Date(timeIntervalSince1970: 100)
+        let correction = initial.addingTimeInterval(0.06)
+        var preview = RollingPreview()
+        _ = preview.update("한글 👩🏽‍💻", width: 80, now: initial)
+        let original = Dictionary(uniqueKeysWithValues: preview.glyphs.map { ($0.character, $0.start) })
+        XCTAssertEqual(Set(original.keys), ["한", "글", "👩🏽‍💻"])
+        let priorFade = try XCTUnwrap(original["👩🏽‍💻"])
+        let visibleInk = RollingPreview.ink(at: correction, since: priorFade)
+        XCTAssertGreaterThan(visibleInk, 0.4)
+        XCTAssertLessThan(visibleInk, 1)
+
+        _ = preview.update("한결 👩🏽‍💻 다음", width: 100, now: correction)
+        let revised = Dictionary(uniqueKeysWithValues: preview.glyphs.map { ($0.character, $0.start) })
+        XCTAssertEqual(revised["한"], original["한"])
+        XCTAssertEqual(revised["👩🏽‍💻"], priorFade)
+        XCTAssertNil(revised["글"])
+        XCTAssertEqual(revised["결"], correction)
+        XCTAssertLessThan(try XCTUnwrap(revised["다"]), try XCTUnwrap(revised["음"]))
+
+        _ = preview.update("한결 👩🏽‍💻 다음", width: 95, now: correction.addingTimeInterval(0.02))
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: preview.glyphs.map { ($0.character, $0.start) }), revised)
+        _ = preview.update("한결 👩🏽‍💻", width: 95, now: correction.addingTimeInterval(1))
+        XCTAssertTrue(preview.glyphs.isEmpty, "Deletion cannot restart settled glyphs")
+    }
+
+    func testRapidInputFadesEveryVisibleGraphemeWithBoundedStagger() throws {
+        var preview = RollingPreview()
+        let start = Date(timeIntervalSince1970: 100)
+        let draft = String(repeating: "가나다라마바사아자차카타파하", count: 20)
+        _ = preview.update(draft, width: 120, now: start)
+        XCTAssertEqual(preview.glyphs.map(\.character), preview.rows.flatMap { Array($0.text) })
+        let starts = preview.glyphs.map(\.start)
+        XCTAssertEqual(starts, starts.sorted())
+        XCTAssertLessThanOrEqual(try XCTUnwrap(starts.last).timeIntervalSince(start), 0.161)
+        let revision = preview.revision
+        XCTAssertFalse(preview.update(draft, width: 120))
+        XCTAssertEqual(preview.revision, revision)
+    }
+
     func testSentenceAdvancesOnceAndRevisionsKeepTheCurrentRow() {
         var preview = RollingPreview()
         XCTAssertFalse(preview.update("첫 문장입니다.", width: 280))

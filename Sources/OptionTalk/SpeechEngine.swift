@@ -79,6 +79,7 @@ final class AudioBridge: @unchecked Sendable {
     private var sawBuffer = false
     private var acceptedInput = false
     private var meterLevel = 0
+    private let spectrum = SpectrumMeter()
     private let firstInput = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
     init(format: AVAudioFormat, continuation: AsyncThrowingStream<AnalyzerInput, Error>.Continuation) {
         converter = AnalyzerInputConverter(analyzerFormat: format); self.continuation = continuation
@@ -95,6 +96,7 @@ final class AudioBridge: @unchecked Sendable {
             do {
                 let inputs = try converter.convert(buffer, at: nil)
                 meterLevel = AudioMeter.level(of: buffer)
+                spectrum.feed(buffer)
                 for input in inputs { continuation.yield(input) }
                 if !inputs.isEmpty && !acceptedInput {
                     acceptedInput = true
@@ -110,6 +112,7 @@ final class AudioBridge: @unchecked Sendable {
     }
     var hasInput: Bool { queue.sync { acceptedInput } }
     var inputLevel: Int { queue.sync { meterLevel } }
+    var inputBands: BandSnapshot { spectrum.snapshot }
 
     func waitForFirstInput(timeout: Duration) async throws {
         try await withThrowingTaskGroup(of: Void.self) { group in
@@ -172,6 +175,7 @@ final class AudioBridge: @unchecked Sendable {
 
 @MainActor protocol DictationSpeech {
     var inputLevel: Int { get }
+    var inputBands: BandSnapshot { get }
     func start(locale: String, preloaded: PreparedSpeech?, onFailure: @escaping (String) -> Void, update: @escaping (String) -> Void) async throws
     func endInput()
     func finish() async throws -> String
@@ -188,6 +192,7 @@ final class AudioBridge: @unchecked Sendable {
     private var cancelled = false
     private(set) var transcript = Transcript()
     var inputLevel: Int { bridge?.inputLevel ?? 0 }
+    var inputBands: BandSnapshot { bridge?.inputBands ?? .zero }
 
     private func prepare(locale: String, preloaded: PreparedSpeech? = nil, onFailure: @escaping (String) -> Void, update: @escaping (String) -> Void) async throws {
         PipelineDiagnostics.shared.record("SPEECH_PREPARE", fields: ["preloaded": String(preloaded != nil)])
@@ -320,3 +325,5 @@ final class AudioBridge: @unchecked Sendable {
         if let analyzer { Task { await analyzer.cancelAndFinishNow() } }
     }
 }
+
+extension DictationSpeech { var inputBands: BandSnapshot { .zero } }

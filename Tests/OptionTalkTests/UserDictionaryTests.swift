@@ -138,8 +138,8 @@ final class DictionaryExperienceTests: XCTestCase {
         let range = (transcript.raw as NSString).range(of: "데모킷")
         XCTAssertEqual(RawTranscriptSelection.Coordinator.alias(in: transcript.raw, range: range), "데모킷")
         XCTAssertNil(RawTranscriptSelection.Coordinator.alias(in: transcript.raw, range: NSRange(location: 1, length: 1)))
-        XCTAssertEqual(String(OverlayView.highlighted(transcript).characters), transcript.corrected)
-        XCTAssertTrue(OverlayView.highlighted(transcript).runs.contains { $0.backgroundColor != nil })
+        XCTAssertEqual(String(SettingsView.highlighted(transcript).characters), transcript.corrected)
+        XCTAssertTrue(SettingsView.highlighted(transcript).runs.contains { $0.backgroundColor != nil })
 
         _ = NSApplication.shared
         var presentations: [NSWindow] = []
@@ -209,9 +209,10 @@ final class DictionaryExperienceTests: XCTestCase {
     func invalidate() {}
     func validate(text: String) -> Bool { true }
     func stopObserving() {}
-    func insert(_ text: String, allowPaste: Bool, forceSelectedTextForFixture: Bool) async throws -> String {
+    func insert(_ text: String, allowPaste: Bool, recovery: ClipboardPaste.Recovery?,
+                forceSelectedTextForFixture: Bool) async -> DictationDelivery {
         XCTAssertFalse(allowPaste)
         insertions.append(text)
-        return "inserted"
+        return .inserted("inserted")
     }
 }

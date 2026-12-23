@@ -1,14 +1,18 @@
 import AppKit
 import AVFoundation
+import Combine
 import Speech
 import SwiftUI
 import OptionTalkCore
 
 @MainActor final class AppModel: ObservableObject {
+    static let clipboardRecoveryStatus = "클립보드에 복사했습니다. ⌘V로 붙여넣으세요."
+    let clipboardRecovered = PassthroughSubject<Void, Never>()
     @Published var status = "왼쪽 Option을 누른 채 말하세요"
-    @Published var shortcut = OptionSide(rawValue: UserDefaults.standard.string(forKey: "optionSide") ?? "left") ?? .left {
+    private let preferences: UserDefaults
+    @Published var shortcut: OptionSide {
         didSet {
-            UserDefaults.standard.set(shortcut.rawValue, forKey: "optionSide")
+            preferences.set(shortcut.rawValue, forKey: "optionSide")
             cancel("단축키 변경으로 취소했습니다."); keys.select(shortcut)
             status = "\(shortcut.label)을 누른 채 말하세요"; error = false
         }
@@ -40,12 +44,13 @@ import OptionTalkCore
     }
     @Published private var runningAudioFixture = false
     @Published private(set) var inputLevel = 0
+    @Published private(set) var inputBands = BandSnapshot.zero
     @Published var error = false
-    @Published var expanded = false
-    @Published var locale = UserDefaults.standard.string(forKey: "locale") ?? "ko-KR" {
+    var openSettings: ((SettingsSection) -> Void)?
+    @Published var locale: String {
         didSet {
             guard locale != oldValue else { return }
-            UserDefaults.standard.set(locale, forKey: "locale")
+            preferences.set(locale, forKey: "locale")
             cancel("언어 변경으로 취소했습니다.")
             appleModelReady = false
             preloadedSpeech = nil
@@ -53,8 +58,8 @@ import OptionTalkCore
             Task { await checkModel(download: false) }
         }
     }
-    @Published var allowPaste = UserDefaults.standard.bool(forKey: "allowPaste") {
-        didSet { UserDefaults.standard.set(allowPaste, forKey: "allowPaste") }
+    @Published var allowPaste: Bool {
+        didSet { preferences.set(allowPaste, forKey: "allowPaste") }
     }
     @Published var useNano: Bool {
         didSet {
@@ -101,18 +106,24 @@ import OptionTalkCore
     init(
         sessionFixture: SessionFixtureConfiguration? = nil,
         dictionaryURL: URL? = nil,
-        useNano: Bool = UserDefaults.standard.object(forKey: "useNano") as? Bool ?? true,
-        saveNanoPreference: @escaping (Bool) -> Void = { UserDefaults.standard.set($0, forKey: "useNano") },
+        preferences: UserDefaults = .standard,
+        useNano: Bool? = nil,
+        saveNanoPreference: ((Bool) -> Void)? = nil,
         loadNano: @escaping () async throws -> NanoSpeechRuntime? = { try await NanoSpeechRuntime.loadInstalled() },
         recordingCue: ((RecordingCue?) -> Void)? = nil
     ) {
         self.sessionFixture = sessionFixture
+        self.preferences = preferences
         dictionary = DictionaryStore(url: dictionaryURL)
-        self.useNano = useNano
-        self.saveNanoPreference = saveNanoPreference
+        shortcut = OptionSide(rawValue: preferences.string(forKey: "optionSide") ?? "left") ?? .left
+        locale = preferences.string(forKey: "locale") ?? "ko-KR"
+        allowPaste = preferences.bool(forKey: "allowPaste")
+        let nanoEnabled = useNano ?? (preferences.object(forKey: "useNano") as? Bool) ?? true
+        self.useNano = nanoEnabled
+        self.saveNanoPreference = saveNanoPreference ?? { preferences.set($0, forKey: "useNano") }
         self.loadNano = loadNano
         self.recordingCue = recordingCue ?? (sessionFixture == nil ? RecordingCuePlayer().update : { _ in })
-        nanoStatus = useNano ? "Cohere Nano · 모델 확인 중…" : "Cohere Nano · 꺼짐"
+        nanoStatus = nanoEnabled ? "Cohere Nano · 모델 확인 중…" : "Cohere Nano · 꺼짐"
     }
     var showTestField: (() -> Void)?
     var accessibilityLabel: String {
@@ -209,6 +220,8 @@ import OptionTalkCore
     }
 
     func refreshInputLevel() {
+        let bands = recording ? speech?.inputBands ?? .zero : .zero
+        if inputBands != bands { inputBands = bands }
         let level = recording ? speech?.inputLevel ?? 0 : 0
         if inputLevel != level { inputLevel = level }
     }
@@ -329,9 +342,15 @@ import OptionTalkCore
             refreshPermissions()
             guard microphone && (fromButton || inputMonitoring) else {
                 let missing = [(!microphone, "마이크"), (!fromButton && !inputMonitoring, "입력 모니터링")].compactMap { $0.0 ? $0.1 : nil }
-                status = "필요한 권한: \(missing.joined(separator: " · "))"; error = true; expanded = true; trace(status); PipelineDiagnostics.shared.record("BLOCKED_PERMISSION"); return
+                status = "필요한 권한: \(missing.joined(separator: " · "))"; error = true; trace(status); PipelineDiagnostics.shared.record("BLOCKED_PERMISSION")
+                openSettings?(.permissions)
+                return
             }
-            guard modelReady else { status = "설정에서 언어 모델을 준비해 주세요."; error = true; expanded = true; trace(status); return }
+            guard modelReady else {
+                status = "설정에서 언어 모델을 준비해 주세요."; error = true; trace(status)
+                openSettings?(.models)
+                return
+            }
             speech = makeDictationSpeech()
         }
         guard let id = machine.begin() else { return }
@@ -378,8 +397,10 @@ import OptionTalkCore
         guard recording, let speech else { return }
         speech.endInput()
         guard let id = machine.release() else { return }
+        let clipboard = sessionFixture == nil ? NSPasteboard.general : sessionFixture?.clipboard
+        let clipboardChange = clipboard?.changeCount
         // The trigger release chooses the only candidate destination, before speech finalization suspends.
-        var captureFailure: String?
+        var captureFailure: Error?
         if captureTarget {
             do {
                 if let capture = sessionFixture?.captureTarget {
@@ -389,31 +410,72 @@ import OptionTalkCore
                 }
                 PipelineDiagnostics.shared.record("RELEASE_TARGET_CAPTURED")
             } catch {
-                captureFailure = error.localizedDescription
+                captureFailure = error
                 PipelineDiagnostics.shared.record("RELEASE_TARGET_CAPTURE_FAILED")
             }
         } else {
-            captureFailure = "키를 놓은 시점의 입력 대상을 확인하지 못했습니다."
+            captureFailure = TalkError("키를 놓은 시점의 입력 대상을 확인하지 못했습니다.")
+        }
+        let isCurrent = { [weak self] in self?.machine.id == id && !Task.isCancelled }
+        let allowsRecovery = sessionFixture?.allowsClipboardRecovery ?? AX.allowsDictationClipboardRecovery
+        let recovery: ClipboardPaste.Recovery?
+        if let clipboard, let clipboardChange {
+            let safeAtRelease = !(captureFailure is ProtectedInsertion) && (target != nil || allowsRecovery())
+            recovery = .init(board: clipboard, fallback: .init(changeAtRelease: clipboardChange) {
+                safeAtRelease && isCurrent() && allowsRecovery()
+            })
+        } else {
+            recovery = nil
         }
         stopMeter(); preview = ""; status = "최종 문장 정리 중…"; timeout?.cancel()
         timeout = Task { try? await Task.sleep(nanoseconds: 15_000_000_000); if !Task.isCancelled, self.machine.id == id { self.cancel("처리 시간이 초과되어 취소했습니다.") } }
         work = Task {
             do {
                 let final = try await speech.finish()
-                guard machine.id == id else { return }
-                guard !final.isEmpty else { fail("인식된 음성이 없습니다.", id: id); return }
-                let transcript = publishFinalTranscript(final)
-                guard let target else {
-                    fail("\(captureFailure ?? "입력 대상을 확인하지 못했습니다.") 패널에서 텍스트를 복사해 주세요.", id: id)
+                guard isCurrent() else { return }
+                guard !final.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    fail("인식된 음성이 없습니다.", id: id)
                     return
                 }
-                self.target = nil
-                defer { target.stopObserving() }
-                timeout?.cancel()
-                let result = try await target.insert(transcript.corrected, allowPaste: sessionFixture?.allowPaste ?? allowPaste, forceSelectedTextForFixture: false)
-                PipelineDiagnostics.shared.record("INSERT_REQUEST_COMPLETED")
-                guard machine.id == id else { return }
-                _ = machine.finish(id); cancelResources(); status = result; error = false
+                let transcript = publishFinalTranscript(final)
+                guard isCurrent() else { return }
+                guard !transcript.corrected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    fail("인식된 음성이 없습니다.", id: id)
+                    return
+                }
+                var result: DictationDelivery
+                if let target {
+                    self.target = nil
+                    defer { target.stopObserving() }
+                    timeout?.cancel()
+                    result = await target.insert(transcript.corrected, allowPaste: sessionFixture?.allowPaste ?? allowPaste,
+                                                 recovery: recovery, forceSelectedTextForFixture: false)
+                    PipelineDiagnostics.shared.record("INSERT_REQUEST_COMPLETED")
+                } else if captureFailure is ProtectedInsertion {
+                    result = .protected
+                } else {
+                    result = .notDelivered(captureFailure?.localizedDescription ?? "입력 대상을 확인하지 못했습니다.")
+                }
+                guard isCurrent() else { return }
+                if case .notDelivered = result, recovery?.copy(transcript.corrected) == true {
+                    result = .fallbackCopied
+                }
+                let message: String
+                switch result {
+                case .inserted(let details), .unconfirmed(let details):
+                    message = details
+                case .fallbackCopied:
+                    PipelineDiagnostics.shared.record("FINAL_COPIED_TO_CLIPBOARD")
+                    message = Self.clipboardRecoveryStatus
+                case .notDelivered(let failure):
+                    fail(failure + " 설정의 받아쓰기에서 텍스트를 복사해 주세요.", id: id)
+                    return
+                case .protected:
+                    fail(ProtectedInsertion().localizedDescription, id: id)
+                    return
+                }
+                _ = machine.finish(id); cancelResources(); status = message; error = false
+                if case .fallbackCopied = result { clipboardRecovered.send() }
             } catch { if machine.id == id { fail(error.localizedDescription, id: id) } }
         }
     }
@@ -459,6 +521,7 @@ import OptionTalkCore
     private func stopMeter() {
         meterTimer?.invalidate(); meterTimer = nil
         if inputLevel != 0 { inputLevel = 0 }
+        inputBands = .zero
     }
     private func cancelResources() {
         work?.cancel(); work = nil; timeout?.cancel(); timeout = nil

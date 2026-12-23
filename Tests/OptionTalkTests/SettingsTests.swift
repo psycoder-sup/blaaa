@@ -1,0 +1,113 @@
+import AppKit
+import BlaaaCompanionLink
+import XCTest
+@testable import OptionTalk
+
+@MainActor final class SettingsTests: XCTestCase {
+    func testSearchIndexesRealControlsAndHidesUnavailableTranscriptActions() {
+        func search(_ query: String, transcript: Bool = false, corrections: Bool = false) -> [SettingsSearchResult] {
+            SettingsSearchResult.find(query, hasTranscript: transcript, hasCorrections: corrections)
+        }
+        XCTAssertTrue(search("   웹   ").contains { $0.destination.group == .insertion })
+        XCTAssertEqual(search("clipboard paste").first?.destination.group, .insertion)
+        XCTAssertEqual(search("오른쪽 Option").first?.destination.group, .shortcut)
+        XCTAssertTrue(search("DEVICE CONTROL").contains { $0.destination.group == .permissions })
+        XCTAssertTrue(search("pairing code").contains { $0.destination.group == .companion })
+        XCTAssertTrue(search("사전에 추가").isEmpty)
+        XCTAssertEqual(search("사전에 추가", transcript: true).first?.destination.group, .session)
+        XCTAssertTrue(search("원문", transcript: true).isEmpty)
+        XCTAssertEqual(search("원문", transcript: true, corrections: true).first?.destination.group, .session)
+        XCTAssertTrue(search("    ").isEmpty)
+        XCTAssertTrue(search("payment account").isEmpty)
+    }
+
+    func testSearchNavigationBackForwardAndBranching() {
+        let navigation = SettingsNavigation()
+        let microphone = SettingsDestination(section: .permissions, group: .permissions)
+        let models = SettingsDestination(section: .models)
+        navigation.query = "마이크"
+        navigation.open(microphone)
+        XCTAssertEqual(navigation.destination, microphone)
+        XCTAssertTrue(navigation.query.isEmpty)
+        navigation.open(models)
+        navigation.open(models)
+        navigation.back()
+        XCTAssertEqual(navigation.destination, microphone)
+        navigation.forward()
+        XCTAssertEqual(navigation.destination, models)
+        navigation.back()
+        navigation.open(.init(section: .dictionary))
+        XCTAssertFalse(navigation.canGoForward)
+        navigation.back()
+        navigation.back()
+        XCTAssertEqual(navigation.destination.section, .dictation)
+        XCTAssertFalse(navigation.canGoBack)
+    }
+
+    func testExistingPreferenceKeysAreLoadedAndWrittenInIsolatedDomain() throws {
+        let domain = "settings-fixture.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        defaults.setPersistentDomain(["optionSide": "right", "locale": "en-US", "allowPaste": true, "useNano": false],
+                                     forName: domain)
+        let model = AppModel(preferences: defaults, loadNano: { nil })
+        defer { model.shutdown() }
+        XCTAssertEqual(model.shortcut, .right)
+        XCTAssertEqual(model.locale, "en-US")
+        XCTAssertTrue(model.allowPaste)
+        XCTAssertFalse(model.useNano)
+        model.preparingModel = true
+        model.shortcut = .left
+        model.locale = "ko-KR"
+        model.allowPaste = false
+        model.useNano = true
+        let reopened = AppModel(preferences: defaults)
+        defer { reopened.shutdown() }
+        XCTAssertEqual(reopened.shortcut, .left)
+        XCTAssertEqual(reopened.locale, "ko-KR")
+        XCTAssertFalse(reopened.allowPaste)
+        XCTAssertTrue(reopened.useNano)
+    }
+
+    func testNativeMenuShortcutAndReopeningReuseOneSettingsWindow() throws {
+        let app = NSApplication.shared
+        let previousMenu = app.mainMenu
+        let delegate = AppDelegate(model: AppModel(useNano: false), companionStore: EmptySettingsCompanionStore())
+        delegate.configureInterface()
+        defer {
+            delegate.settingsWindow?.window.close()
+            NSStatusBar.system.removeStatusItem(delegate.statusItem)
+            app.mainMenu = previousMenu
+            delegate.model.shutdown()
+        }
+        let menu = try XCTUnwrap(delegate.statusItem.menu)
+        XCTAssertEqual(menu.items.map(\.title), ["설정…", "사용자 사전", "전용 테스트 필드", "iPhone Companion", "", "Blaaa 종료"])
+        XCTAssertNil(delegate.settingsWindow)
+        let settingsItem = try XCTUnwrap(menu.items.first)
+        XCTAssertTrue(app.sendAction(try XCTUnwrap(settingsItem.action), to: settingsItem.target, from: settingsItem))
+        let window = try XCTUnwrap(delegate.settingsWindow?.window)
+        XCTAssertTrue(window.isVisible)
+        XCTAssertFalse(window is NSPanel)
+        XCTAssertEqual(window.contentMinSize, NSSize(width: 640, height: 450))
+
+        let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                                                  timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                                  characters: ",", charactersIgnoringModifiers: ",",
+                                                  isARepeat: false, keyCode: 43))
+        XCTAssertTrue(try XCTUnwrap(app.mainMenu).performKeyEquivalent(with: event))
+        XCTAssertTrue(delegate.settingsWindow?.window === window)
+        window.close()
+        XCTAssertFalse(window.isVisible)
+        XCTAssertTrue(try XCTUnwrap(app.mainMenu).performKeyEquivalent(with: event))
+        XCTAssertTrue(delegate.settingsWindow?.window === window)
+        XCTAssertTrue(window.isVisible)
+        XCTAssertEqual(app.windows.filter { $0.isVisible && $0.title == window.title }.count, 1)
+        XCTAssertFalse(app.windows.contains { $0.isVisible && $0 is OverlayPanel })
+    }
+}
+
+@MainActor private struct EmptySettingsCompanionStore: RememberedDeviceStore {
+    func load() throws -> RememberedDevice? { nil }
+    func save(_ device: RememberedDevice) throws {}
+    func remove() throws {}
+}

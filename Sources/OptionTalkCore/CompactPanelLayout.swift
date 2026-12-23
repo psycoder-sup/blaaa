@@ -3,8 +3,8 @@ import CoreGraphics
 public struct CompactPanelLayout: Equatable {
     public static let chipSize = CGSize(width: 70, height: 28)
     public static let previewHeight: CGFloat = 68
-    private static let effectPadding: CGFloat = 2
-    private static let gap: CGFloat = 4
+    public static let effectPadding: CGFloat = 2
+    private static let gap: CGFloat = 14
     public let chip: CGRect
     public let preview: CGRect?
     public let frame: CGRect

@@ -67,7 +67,7 @@ actor NanoSpeechRuntime {
 }
 
 /// The tap supplies a reusable buffer. Convert synchronously and yield owned samples.
-private final class NanoAudioInput: @unchecked Sendable {
+final class NanoAudioInput: @unchecked Sendable {
     let stream: AsyncThrowingStream<[Float], Error>
     private let continuation: AsyncThrowingStream<[Float], Error>.Continuation
     private let lock = NSLock()
@@ -75,8 +75,10 @@ private final class NanoAudioInput: @unchecked Sendable {
     private let converted: AVAudioPCMBuffer
     private var ended = false
     private var meterLevel = 0
+    private let spectrum = SpectrumMeter()
 
     var inputLevel: Int { lock.withLock { meterLevel } }
+    var inputBands: BandSnapshot { spectrum.snapshot }
 
     init(format: AVAudioFormat) throws {
         guard format.sampleRate > 0, format.channelCount > 0,
@@ -94,6 +96,7 @@ private final class NanoAudioInput: @unchecked Sendable {
         lock.withLock {
             guard !ended, buffer.frameLength > 0 else { return }
             meterLevel = AudioMeter.level(of: buffer)
+            spectrum.feed(buffer)
             convert(buffer)
         }
     }
@@ -156,6 +159,7 @@ private final class NanoAudioInput: @unchecked Sendable {
     private var fixturePlayer: Task<Void, Never>?
 
     var inputLevel: Int { input?.inputLevel ?? 0 }
+    var inputBands: BandSnapshot { input?.inputBands ?? .zero }
 
     init(runtime: NanoSpeechRuntime, fixture: (url: URL, speed: Double)? = nil, previewsEnabled: Bool = true) {
         self.runtime = runtime
