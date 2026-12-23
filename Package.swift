@@ -9,7 +9,8 @@ let package = Package(name: "OptionTalk", defaultLocalization: "en", platforms: 
     .testTarget(name: "BlaaaCompanionLinkTests", dependencies: ["BlaaaCompanionLink"]),
     .target(name: "OptionTalkCore"),
     .target(name: "BlaaaLocalization", path: "Resources",
-            exclude: ["Info.plist", "Blaaa.icns", "Blaaa.png", "Blaaa.svg"],
+            exclude: ["Info.plist", "Blaaa.icns", "Blaaa.png", "Blaaa.svg",
+                      "InstallerBackground.png", "InstallerBackground@2x.png", "Release.entitlements"],
             resources: [.process("en.lproj"), .process("ko.lproj")]),
     .executableTarget(name: "OptionTalk", dependencies: [
         "OptionTalkCore", "BlaaaCompanionLink", "BlaaaLocalization", .product(name: "FluidAudio", package: "FluidAudio")

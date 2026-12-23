@@ -49,7 +49,7 @@ FluidAudio의 Cohere Nano 경로에는 별도 Core ML 모델이 필요합니다.
 
 영어와 한국어 문자열 테이블은 `Resources/en.lproj`와 `Resources/ko.lproj`에 커밋합니다. 각 폴더의 `InfoPlist.strings`, `Localizable.strings` 등 `.strings` 및 `.stringsdict` 파일은 앱 서명 전에 `Blaaa.app/Contents/Resources` 아래의 같은 언어 폴더로 복사합니다. 앱에서 `Bundle.main`을 기준으로 문자열을 찾습니다. `InfoPlist.strings`에 `CFBundleDisplayName`과 `CFBundleName`을 함께 번역하고, 개발 언어는 `Resources/Info.plist`의 `CFBundleDevelopmentRegion`에 지정합니다. [Apple 번들 리소스](https://developer.apple.com/library/archive/documentation/CoreFoundation/Conceptual/CFBundles/BundleTypes/BundleTypes.html), [Finder 표시 이름](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPFileSystem/Articles/DisplayNames.html)
 
-SwiftPM의 `Bundle.module` 방식은 별도 리소스 번들과 조회 경로 통합이 필요합니다. 현재 패키징 경로는 앱의 언어 폴더를 직접 복사합니다. 최종 후보의 소스 커밋에 언어 리소스가 있을 때만 DMG에 포함됩니다. [SwiftPM 리소스 번들](https://developer.apple.com/documentation/xcode/bundling-resources-with-a-swift-package)
+설치 번들은 `Bundle.main`의 언어 폴더를 읽습니다. SwiftPM의 `BlaaaLocalization` 리소스 번들은 번들 밖에서 실행하는 개발 빌드와 테스트에 사용합니다. [SwiftPM 리소스 번들](https://developer.apple.com/documentation/xcode/bundling-resources-with-a-swift-package)
 
 ## 자동 업데이트 통합
 
@@ -58,6 +58,8 @@ SwiftPM의 `Bundle.module` 방식은 별도 리소스 번들과 조회 경로 �
 Sparkle을 통합할 경우 `scripts/release-mac.sh`의 앱 조립 단계에서 언어 리소스를 복사한 뒤, 앱의 `codesign`을 실행하기 전에 프레임워크를 `Contents/Frameworks`에 넣습니다. 프레임워크 내부 심볼릭 링크와 각 도구의 권한 설정을 보존합니다. 헬퍼와 사용 중인 XPC 서비스, 프레임워크, 앱 순서로 Developer ID 서명합니다. 앱은 Sparkle의 HTTPS 피드 URL과 업데이트 검증용 공개 키를 번들에 넣습니다. 업데이트 서명용 개인 키는 배포 시스템의 보호된 키 저장소에 둡니다. [Sparkle 중첩 서명](https://sparkle-project.org/documentation/sandboxing/), [Apple 중첩 코드 서명](https://developer.apple.com/documentation/xcode/using-the-latest-code-signature-format)
 
 `verify_app`의 허용 목록에 선택한 Sparkle 버전의 프레임워크와 중첩 구성만 추가합니다. 링크가 프레임워크 내부를 가리키고, 격리 복사본이 `@rpath`에서 프레임워크를 찾으며, 중첩 서명이 모두 유효한지 확인합니다.
+
+예정된 헬퍼 계약은 `scripts/sparkle-bundle.sh {local|release} APP SWIFTPM_SCRATCH IDENTITY`입니다. 헬퍼가 확정되면 앱 서명 직전에 연결합니다. `candidate`는 `local`과 ad-hoc 신원 `-`를, `prepare`는 `release`와 `BLAAA_DEVELOPER_ID`를 사용하며 `BLAAA_SPARKLE_PUBLIC_KEY`도 전달합니다. `scripts/sparkle-appcast.py`에는 `finalize`가 티켓 검증까지 마친 DMG를 전달합니다.
 
 서명, 공증, 티켓 첨부를 마친 DMG에서만 업데이트 피드를 생성합니다. 최종 DMG 바이트로 EdDSA 서명, 바이트 길이, SHA-256을 산출하고, `CFBundleVersion`이 기존 배포 빌드보다 큰지 확인합니다. 피드에는 최종 HTTPS 다운로드 URL, 빌드·표시 버전, 최소 macOS, 길이와 업데이트 서명을 기록합니다. 같은 DMG를 격리된 설치본의 자동 업데이트 경로에서 검증한 뒤 게시할 수 있습니다. [Sparkle 업데이트 배포](https://sparkle-project.org/documentation/publishing/)
 
