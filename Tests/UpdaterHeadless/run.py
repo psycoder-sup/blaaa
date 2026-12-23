@@ -15,6 +15,7 @@ import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
 from uuid import uuid4
+import xml.etree.ElementTree as XML
 
 
 def run(*args, **kwargs):
@@ -47,14 +48,16 @@ class FixtureFeed(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/appcast.xml":
             self.server.feed_requests += 1
-            if self.server.feed_requests == 1:
+            appcast = self.server.responses.pop(0) if self.server.responses else self.server.appcast
+            if appcast is None:
                 self.send_error(404)
             else:
                 self.send_response(200)
                 self.send_header("Content-Type", "application/rss+xml")
-                self.send_header("Content-Length", str(len(self.server.appcast)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(appcast)))
                 self.end_headers()
-                self.wfile.write(self.server.appcast)
+                self.wfile.write(appcast)
         else:
             self.server.other_requests.append(self.path)
             self.send_error(404)
@@ -63,16 +66,18 @@ class FixtureFeed(BaseHTTPRequestHandler):
         pass
 
 
-def make_host(root, name, bundle_id, port, key, executable):
-    host = root / name / "Fixture.app"
+def make_host(root, name, bundle_id, port, key, executable, *,
+              app_name="Fixture.app", executable_name="probe", **metadata):
+    host = root / name / app_name
     macos = host / "Contents/MacOS"
     macos.mkdir(parents=True)
-    shutil.copy2(executable, macos / "probe")
+    shutil.copy2(executable, macos / executable_name)
     info = plistlib.loads((REPO / "Resources/Info.plist").read_bytes())
     info.update(CFBundleIdentifier=bundle_id, CFBundleName="Blaaa Headless Fixture",
-                CFBundleExecutable="probe", SUFeedURL=f"http://127.0.0.1:{port}/appcast.xml",
+                CFBundleExecutable=executable_name, SUFeedURL=f"http://127.0.0.1:{port}/appcast.xml",
                 SUPublicEDKey=key, SUEnableAutomaticChecks=False,
                 NSAppTransportSecurity={"NSAllowsLocalNetworking": True})
+    info.update(metadata)
     (macos.parent / "Info.plist").write_bytes(plistlib.dumps(info))
     run("codesign", "--force", "--sign", "-", "--timestamp=none", host)
     return host
@@ -95,6 +100,116 @@ length="{payload.stat().st_size}" sparkle:edSignature="{signature}"/></item></ch
     return appcast.read_bytes()
 
 
+def appcast_checks(root, sparkle, identifier, port, key, secret, alternate_key, alternate_secret, probe):
+    root = root / "appcast-checks"
+    root.mkdir()
+    namespace = "http://www.andymatuschak.org/xml-namespaces/sparkle"
+    site = f"http://127.0.0.1:{port}/"
+    signer = (sparkle / "bin/sign_update", "--ed-key-file", secret)
+    notes = root / "notes.md"
+    notes.write_text("Synthetic release notes.\n", encoding="utf-8")
+
+    def history(name, *, bundle=identifier, items="", signing_key=secret):
+        feed = root / f"{name}.xml"
+        identity = f"<sparkle:bundleIdentifier>{bundle}</sparkle:bundleIdentifier>" if bundle else ""
+        feed.write_text(f"""<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:sparkle="{namespace}"><channel>
+<title>Headless fixture</title><link>{site}</link><description>Fixture releases</description>
+{identity}{items}</channel></rss>""", encoding="utf-8")
+        if signing_key:
+            run(signer[0], "--ed-key-file", signing_key, feed, stdout=subprocess.DEVNULL)
+        return feed
+
+    def image(build, version):
+        host = make_host(root, f"input-{build}", identifier, port, key, probe,
+                         app_name="Blaaa.app", executable_name="OptionTalk",
+                         CFBundleVersion=str(build), CFBundleShortVersionString=version)
+        artifact = root / f"Blaaa-{version}-{build}-macos-arm64.dmg"
+        run("hdiutil", "create", "-quiet", "-fs", "APFS", "-format", "UDZO",
+            "-srcfolder", host.parent, "-volname", "Blaaa Release Tool Fixture", artifact)
+        return artifact
+
+    def generate(previous, artifact, output, *, signing_key=secret, public_key=key, error=None):
+        output.parent.mkdir(exist_ok=True)
+        before = output.read_bytes() if output.exists() else None
+        result = subprocess.run(
+            [sys.executable, REPO / "scripts/sparkle-appcast.py",
+             "--sparkle-bin", sparkle / "bin", "--test-key-file", signing_key,
+             "--test-public-key", public_key, "--previous", previous,
+             "--notes", notes, "--output", output, artifact],
+            timeout=90, capture_output=True, text=True,
+        )
+        detail = result.stdout + result.stderr
+        if error is None:
+            assert result.returncode == 0 and output.is_file(), detail
+        else:
+            assert result.returncode == 1 and error in detail, detail
+            assert (output.read_bytes() if output.exists() else None) == before
+        assert not list(output.parent.glob(".blaaa-appcast-*")), detail
+
+    empty = history("empty")
+    signed_empty = empty.read_bytes()
+    altered = root / "altered.xml"
+    altered.write_bytes(signed_empty.replace(b"Headless fixture", b"headless fixture"))
+    wrong_bundle = history("wrong-bundle", bundle=identifier + ".different")
+    wrong_key = history("wrong-key", signing_key=alternate_secret)
+    unsigned = history("unsigned", signing_key=None)
+    missing_bundle = history("missing-bundle", bundle=None)
+    missing_version = history("missing-version", items="<item/>")
+    misplaced_item = history("misplaced-item", items="<archive><item/></archive>")
+    multiple_builds = history("multiple-builds", items="<item><sparkle:version>16</sparkle:version></item>"
+                              "<item><sparkle:version>14</sparkle:version></item>")
+
+    first_image = image(15, "1.0.2")
+    next_image = image(16, "1.0.3")
+    first = root / "first" / "appcast.xml"
+    following = root / "following" / "appcast.xml"
+    rejected = root / "rejected" / "appcast.xml"
+    generate(empty, first_image, first)
+    generate(first, next_image, following)
+    assert empty.read_bytes() == signed_empty
+    releases = ((first, first_image, "15", "1.0.2"), (following, next_image, "16", "1.0.3"))
+    for output, artifact, build, version in releases:
+        run(*signer, "--verify", output)
+        item, = XML.parse(output).findall("./channel/item")
+        assert item.findtext(f"{{{namespace}}}version") == build
+        assert item.findtext(f"{{{namespace}}}shortVersionString") == version
+        assert item.findtext(f"{{{namespace}}}minimumSystemVersion") == "27.0"
+        enclosure = item.find("enclosure")
+        assert enclosure.attrib["url"] == site + artifact.name
+        assert int(enclosure.attrib["length"]) == artifact.stat().st_size
+        run(*signer, "--verify", artifact, enclosure.attrib[f"{{{namespace}}}edSignature"])
+    print("PASS: signed empty history -> build 15 -> build 16; feed and exact DMG bytes verified", flush=True)
+
+    for previous, artifact, error in (
+        ("first", first_image, "instead of --previous first"),
+        (empty, next_image, "Only build 15"),
+        (wrong_bundle, first_image, "bundle identifier"),
+        (missing_bundle, first_image, "bundle identifier"),
+        (wrong_key, first_image, "Previous appcast signature could not be verified"),
+        (altered, first_image, "Previous appcast signature could not be verified"),
+        (unsigned, first_image, "Previous appcast signature could not be verified"),
+        (missing_version, first_image, "no valid build sequence"),
+        (misplaced_item, first_image, "misplaced release item"),
+        (first, first_image, "must advance"),
+        (following, first_image, "must advance"),
+        (multiple_builds, first_image, "must advance"),
+    ):
+        generate(previous, artifact, rejected, error=error)
+        print(f"PASS: generator rejected {Path(previous).name} with {artifact.name} ({error})", flush=True)
+    generate(empty, first_image, rejected, signing_key=alternate_secret, public_key=alternate_key,
+             error="DMG has a different Sparkle public key")
+    generate(empty, first_image, first, error="without an existing appcast")
+    enclosure = XML.parse(first).find("./channel/item/enclosure")
+    modified = root / "modified.dmg"
+    modified.write_bytes(first_image.read_bytes() + b"changed")
+    result = subprocess.run([*signer, "--verify", modified, enclosure.attrib[f"{{{namespace}}}edSignature"]],
+                            timeout=90, text=True, capture_output=True)
+    assert result.returncode != 0 and "failed to pass signing verification" in result.stdout
+    print("PASS: wrong DMG key, existing output and changed enclosure bytes rejected", flush=True)
+    return signed_empty, altered.read_bytes(), wrong_bundle.read_bytes(), first.read_bytes()
+
+
 def clean_preferences(identifiers):
     library = Path.home() / "Library"
     for identifier in identifiers:
@@ -105,6 +220,7 @@ def clean_preferences(identifiers):
             path = library / directory / identifier
             if path.exists():
                 shutil.rmtree(path)
+            assert not path.exists()
         assert not preferences.exists()
 
 
@@ -129,12 +245,15 @@ print(key.publicKey.rawRepresentation.base64EncodedString())
     swift(keygen, "-o", root / "keygen")
     secret = root / "fixture-key"
     key = run(root / "keygen", secret, capture_output=True, text=True).stdout.strip()
+    alternate_secret = root / "alternate-key"
+    alternate_key = run(root / "keygen", alternate_secret, capture_output=True, text=True).stdout.strip()
 
     with (ThreadingTCPServer(("127.0.0.1", 0), UnavailableTransport) as offline,
           ThreadingHTTPServer(("127.0.0.1", 0), FixtureFeed) as server):
         offline.connections = 0
         server.feed_requests = 0
         server.other_requests = []
+        server.responses = [None]
         server.appcast = signed_feed(root, sparkle, identifiers[1], server.server_port, secret)
         workers = [Thread(target=service.serve_forever, daemon=True) for service in (offline, server)]
         for worker in workers:
@@ -151,6 +270,20 @@ print(key.publicKey.rawRepresentation.base64EncodedString())
             with read_only_image(root, readonly) as host:
                 run(probe, host, "read-only")
             assert server.feed_requests == requests_before_disk_check and not server.other_requests
+            count = server.feed_requests
+            empty, altered, wrong_bundle, server.appcast = appcast_checks(
+                root, sparkle, identifiers[3], server.server_port, key, secret,
+                alternate_key, alternate_secret, probe)
+            server.responses = [empty, altered, wrong_bundle]
+            build14 = make_host(root, "build14", identifiers[3], server.server_port, key, probe,
+                                CFBundleVersion="14")
+            run(probe, build14, "first-release")
+            for build in ("15", "16"):
+                host = make_host(root, f"current-{build}", identifiers[3], server.server_port, key, probe,
+                                 CFBundleVersion=build)
+                run(probe, host, "current")
+            assert server.feed_requests == count + 6 and not server.responses and not server.other_requests
+            print("PASS: six loopback appcast requests and zero enclosure requests during first-release checks")
         finally:
             for service in (server, offline):
                 service.shutdown()
@@ -171,11 +304,16 @@ if __name__ == "__main__":
         signal.signal(event, stop)
     os.umask(0o077)
     prefix = "local.optiontalk.updatertest.headless." + uuid4().hex
-    domains = [prefix + "." + name for name in ("offline", "http", "readonly")]
-    with TemporaryDirectory(prefix="blaaa-headless-", dir="/private/tmp") as folder:
-        try:
-            checks(Path(folder), Path(sys.argv[1]).resolve(strict=True), domains)
-        finally:
-            clean_preferences(domains)
-    assert not Path(folder).exists()
-    print("PASS: removed temporary builds, disk image, fixtures, key, and isolated preferences")
+    domains = [prefix + "." + name for name in ("offline", "http", "readonly", "firstrelease")]
+    scratch = TemporaryDirectory(prefix="blaaa-headless-", dir="/private/tmp")
+    try:
+        with scratch as folder:
+            print(f"Disposable fixture directory: {folder}", flush=True)
+            print(f"Disposable preference namespace: {prefix}", flush=True)
+            try:
+                checks(Path(folder), Path(sys.argv[1]).resolve(strict=True), domains)
+            finally:
+                clean_preferences(domains)
+    finally:
+        assert not Path(scratch.name).exists()
+        print("PASS: removed temporary builds, disk images, fixtures, keys, and isolated preferences")

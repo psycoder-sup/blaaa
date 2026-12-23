@@ -11,23 +11,31 @@ The update endpoint is `https://psycoder.dev/blaaa/appcast.xml`. It and the vers
 3. Before signing the outer app, run `BLAAA_SPARKLE_PUBLIC_KEY=<public-key> scripts/sparkle-bundle.sh release "$app" "$swift_scratch" "$developer_id"`. It embeds the pinned framework, signs its helpers first, and sets the stable feed and public key. For ad-hoc packaging candidates, use `local` instead of `release` and pass `-` as the identity. Candidates have no feed configuration.
 4. Preserve the framework's symlinks when copying the app into the image. Scope bundle layout checks to allow `Contents/Frameworks/Sparkle.framework`, while verifying its nested signatures. Sign the app with hardened runtime and the DMG with Developer ID. Complete notarization and stapling through the distribution workflow.
 
-## Generate the appcast from the final DMG
+## Prepare the first appcast with a release
 
-Use the exact final DMG intended for the website, after stapling. Keep the SwiftPM Sparkle artifact directory from the build, or resolve the same lockfile to obtain the pinned signing tools.
+The first public update item is Blaaa 1.0.2 (build 15). Start from a byte-for-byte snapshot of the current signed empty appcast. Obtain the snapshot and confirm its checksum against the release record before staging. Retain that snapshot, the signed build 14 installer and the record of its checksum.
+
+Use the exact final build 15 DMG intended for the website, after notarization and stapling. Record the final DMG's SHA-256 and byte length. Keep the SwiftPM Sparkle artifact directory from the build, or resolve the same lockfile to obtain the pinned signing tools. Use a private staging directory with no existing `appcast.xml`.
 
 ```sh
 scripts/sparkle-appcast.py \
   --sparkle-bin "$swift_scratch/artifacts/sparkle/Sparkle/bin" \
   --account "$blaaa_sparkle_account" \
-  --previous first \
+  --previous "$current_signed_appcast" \
   --notes release-notes.md \
   --output "$release_dir/appcast.xml" \
-  "$release_dir/Blaaa-1.0.1-14-macos-arm64.dmg"
+  "$release_dir/Blaaa-1.0.2-15-macos-arm64.dmg"
 ```
 
-For subsequent builds, pass the previous signed appcast path instead of `first`. The tool reads the app's build, version, minimum macOS, feed, and public key from the final DMG. It verifies Developer ID signatures and stapling, checks that the signing account matches the embedded key, requires a strictly increasing build, and signs and verifies the enclosure and appcast with Sparkle's official tool. The release notes are embedded in the signed feed. Retain the previous signed appcast and release DMG as release records.
+The tool verifies the previous feed's embedded signature with the signing key that matches the DMG's embedded public key and requires the matching bundle identifier. Only build 15 can follow a signed empty feed. Once an item has been published, use the latest published signed appcast as `--previous`. The new build must exceed every build in that feed. The generator reads the build, version, minimum macOS, feed and public key from the final DMG. It verifies Developer ID signatures and stapling, signs and verifies the exact DMG bytes, and signs and verifies the new appcast with Sparkle. Release notes are embedded in the signed feed.
 
-Publish the same DMG bytes at the enclosure URL under `https://psycoder.dev/blaaa/` before replacing `appcast.xml`. Check the public artifact's hash against the local final image. Subsequent edits to the feed or release notes require regenerating and signing it.
+After publication is authorized, verify that the deployed feed still matches the input snapshot. Publish the exact DMG at its versioned enclosure URL under `https://psycoder.dev/blaaa/` and compare the retrieved length and SHA-256 with the final local image. Then atomically replace `appcast.xml` with the verified staged bytes. Retrieve it and check its checksum and signature. Preserve the published appcast, DMG, checksums and previous signed feed as release records. Any changes to the appcast or release notes require valid signatures over the resulting bytes.
+
+## Recover a release
+
+- If staging or the DMG upload fails before any release item is served, keep the signed empty feed in place. Fix the staging or upload failure and generate again from the verified current feed. If the feed write result is unclear, retrieve and verify its bytes before retrying.
+- Once build 15 has been served, use the latest published signed nonempty feed as the history for every subsequent release. If deployment damaged the feed, restore the identical signed bytes of the latest published feed from the release record. If the enclosure is wrong or unavailable, restore the exact bytes referenced by that feed. Verify both against the recorded checksums and the feed's signatures.
+- If the published app needs a fix, release a higher build with the same bundle identifier and Sparkle key. Retain the old installer and signed empty feed as records. If the latest published signed feed cannot be identified and verified, pause publication until its release record is recovered.
 
 Sparkle reference. [Setup and signing](https://sparkle-project.org/documentation/), [publishing updates](https://sparkle-project.org/documentation/publishing/), [update settings](https://sparkle-project.org/documentation/customization/).
 
@@ -39,4 +47,4 @@ Use the Sparkle artifact from the pinned SwiftPM build.
 python3 Tests/UpdaterHeadless/run.py "$swift_scratch/artifacts/sparkle/Sparkle"
 ```
 
-The probe uses a console driver with Sparkle, a loopback feed, a temporary signing key, and a non-browsable read-only DMG. It checks transport failure, HTTP 404, recovery to a signed feed, cancel, decline, and the read-only diagnostic. A separate test drives Blaaa's deferral code with injected activity and a manual scheduler. The tests do not open Blaaa, display an alert, or install an update.
+The probe uses a console driver with Sparkle, loopback feeds, disposable signing keys, and non-browsable read-only synthetic DMGs. It checks the first-release generator, the no-update result for the signed empty feed, signature and bundle failures, upgrade discovery on build 14, and no update on the same or higher build. It also covers transport failure, HTTP 404, cancel, decline and the read-only diagnostic. A separate test drives Blaaa's deferral code with injected activity and a manual scheduler. The probes never open Blaaa, display an alert, download an enclosure, or install an update.

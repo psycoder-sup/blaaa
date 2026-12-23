@@ -71,18 +71,38 @@ def release_metadata(image, root, production):
         return plistlib.loads((app / "Contents/Info.plist").read_bytes())
 
 
-def previous_build(previous, bundle, signer):
-    if previous == "first":
-        return 13
-    previous = Path(previous).resolve(strict=True)
-    run(*signer, "--verify", previous)
-    channel = XML.parse(previous).find("channel")
-    require(channel is not None and channel.findtext(sparkle("bundleIdentifier")) == bundle,
-            "Previous appcast belongs to a different bundle.")
-    builds = [item.findtext(sparkle("version"), "") for item in channel.findall("item")]
-    require(builds and all(re.fullmatch(r"[1-9][0-9]*", build) for build in builds),
-            "Previous appcast has no valid build sequence.")
-    return max(map(int, builds))
+def previous_build(previous, bundle, signer, root):
+    require(previous != "first", "Supply the current signed appcast file instead of --previous first.")
+    # Verify and parse the same snapshot even if the input path is replaced.
+    snapshot = root / "previous-appcast.xml"
+    snapshot.write_bytes(Path(previous).read_bytes())
+    try:
+        run(*signer, "--verify", snapshot)
+    except subprocess.CalledProcessError as error:
+        raise ValueError("Previous appcast signature could not be verified with the selected Sparkle key.") from error
+    rss = XML.parse(snapshot).getroot()
+    channels = rss.findall("channel")
+    require(rss.tag == "rss" and rss.get("version") == "2.0" and len(channels) == 1,
+            "Previous appcast must be an RSS 2.0 feed with one channel.")
+    channel = channels[0]
+    identifiers = channel.findall(sparkle("bundleIdentifier"))
+    require(len(identifiers) == 1 and len(identifiers[0]) == 0 and identifiers[0].text == bundle,
+            "Previous appcast has a missing, ambiguous or different bundle identifier.")
+    items = set(channel.findall("item"))
+    require(all(element in items for element in rss.iter() if element.tag.rsplit("}", 1)[-1] == "item"),
+            "Previous appcast has a misplaced release item.")
+    if not items:
+        require(all(channel.findtext(tag, "").strip() for tag in ("title", "link", "description")),
+                "Previous empty appcast is missing RSS channel metadata.")
+        return None
+
+    builds = []
+    for item in items:
+        versions = item.findall(sparkle("version"))
+        require(len(versions) == 1 and len(versions[0]) == 0 and re.fullmatch(r"[1-9][0-9]*", versions[0].text or ""),
+                "Previous appcast has no valid build sequence.")
+        builds.append(int(versions[0].text))
+    return max(builds)
 
 
 def publish_local(args):
@@ -126,9 +146,11 @@ def publish_local(args):
         require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) and re.fullmatch(r"[1-9][0-9]*", build)
                 and re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,2}", minimum), "Invalid release version or minimum macOS.")
         require(image.name == f"Blaaa-{version}-{build}-macos-arm64.dmg", "DMG name does not match its signed app.")
-        prior = previous_build(args.previous, bundle, signer)
-        require(int(build) > prior and (args.previous != "first" or int(build) == 14),
-                "Build must advance past the previous signed appcast. The first updater release is build 14.")
+        prior = previous_build(args.previous, bundle, signer, root)
+        if prior is None:
+            require(build == "15", "Only build 15 may follow the signed empty appcast.")
+        else:
+            require(int(build) > prior, "Build must advance past the previous signed appcast.")
 
         signature = run(*signer, "-p", image)
         run(*signer, "--verify", image, signature)
@@ -166,7 +188,8 @@ def main():
     parser.add_argument("--account")
     parser.add_argument("--test-key-file", type=Path)
     parser.add_argument("--test-public-key")
-    parser.add_argument("--previous", required=True, help="Path to the previous signed appcast, or 'first' for build 14.")
+    parser.add_argument("--previous", required=True,
+                        help="Path to the current signed appcast. A signed empty feed can bootstrap build 15.")
     parser.add_argument("--notes", type=Path, required=True, help="Markdown release notes embedded in the signed feed.")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("image", type=Path)
