@@ -19,7 +19,7 @@ final class OverlayPreviewTests: XCTestCase {
                                      shouldReduceMotion: { reduceMotion })
             model.holdButton(true)
             panel.fitOnScreen()
-            try await waitFor { model.recording && panel.isVisible }
+            try await waitFor("overlay stage 1", state: { "recording=\(model.recording) preparingModel=\(model.preparingModel) busy=\(model.busy) status=\(model.status)" }) { model.recording && panel.isVisible }
             let chip = try actualChip(in: panel)
             let emptyFrame = panel.frame
             XCTAssertEqual(chip.midX, visible.midX, accuracy: 0.01)
@@ -37,7 +37,7 @@ final class OverlayPreviewTests: XCTestCase {
                 speech.update?(phase.0)
                 if index == 4 { try await Task.sleep(for: .milliseconds(30)) }
                 let expected = chip.height + 4 + 14 + 14 + 18 * CGFloat(phase.1)
-                try await waitFor { panel.frame.height == expected && (index != 1 || panel.frame.width > widths[0]) }
+                try await waitFor("overlay stage 2", state: { "recording=\(model.recording) preparingModel=\(model.preparingModel) busy=\(model.busy) status=\(model.status)" }) { panel.frame.height == expected && (index != 1 || panel.frame.width > widths[0]) }
                 widths.append(panel.frame.width)
                 XCTAssertEqual(try actualChip(in: panel), chip)
                 XCTAssertTrue(visible.contains(panel.frame))
@@ -48,17 +48,17 @@ final class OverlayPreviewTests: XCTestCase {
             XCTAssertEqual(Array(widths.suffix(4)), Array(repeating: widths[2], count: 4))
             model.cancel()
             model.holdButton(false)
-            try await waitFor { !panel.isVisible }
+            try await waitFor("overlay stage 3", state: { "recording=\(model.recording) preparingModel=\(model.preparingModel) busy=\(model.busy) status=\(model.status)" }) { !panel.isVisible }
 
             model.holdButton(true)
-            try await waitFor { model.recording && panel.isVisible }
+            try await waitFor("overlay stage 4", state: { "recording=\(model.recording) preparingModel=\(model.preparingModel) busy=\(model.busy) status=\(model.status)" }) { model.recording && panel.isVisible }
             XCTAssertEqual(panel.frame, emptyFrame)
             speech.update?(phases[0].0)
-            try await waitFor { panel.frame.width == widths[0] }
+            try await waitFor("overlay stage 5", state: { "recording=\(model.recording) preparingModel=\(model.preparingModel) busy=\(model.busy) status=\(model.status)" }) { panel.frame.width == widths[0] }
             XCTAssertEqual(panel.frame.height, 78)
             model.cancel()
             model.holdButton(false)
-            try await waitFor { !panel.isVisible }
+            try await waitFor("overlay stage 6", state: { "recording=\(model.recording) preparingModel=\(model.preparingModel) busy=\(model.busy) status=\(model.status)" }) { !panel.isVisible }
         }
     }
 
@@ -80,7 +80,7 @@ final class OverlayPreviewTests: XCTestCase {
             let panel = OverlayPanel(model: model, shouldReduceMotion: { reduceMotion })
             panel.appearance = NSAppearance(named: .aqua)
             model.holdButton(true)
-            try await waitFor { model.recording && panel.isVisible }
+            try await waitFor("overlay stage 7", state: { "recording=\(model.recording) preparingModel=\(model.preparingModel) busy=\(model.busy) status=\(model.status)" }) { model.recording && panel.isVisible }
             let host = try XCTUnwrap(panel.contentView)
 
             func capture(_ text: String, named name: String) async throws -> [[Int]] {
@@ -144,16 +144,16 @@ final class OverlayPreviewTests: XCTestCase {
 
                 model.cancel()
                 model.holdButton(false)
-                try await waitFor { !panel.isVisible }
+                try await waitFor("overlay stage 8", state: { "recording=\(model.recording) preparingModel=\(model.preparingModel) busy=\(model.busy) status=\(model.status)" }) { !panel.isVisible }
                 model.holdButton(true)
-                try await waitFor { model.recording && panel.isVisible }
+                try await waitFor("overlay stage 9", state: { "recording=\(model.recording) preparingModel=\(model.preparingModel) busy=\(model.busy) status=\(model.status)" }) { model.recording && panel.isVisible }
                 let reset = try await capture("안녕하세유", named: "04-reset")
                 XCTAssertTrue(zip(reset[0], corrected).allSatisfy { Double($0) < 0.30 * Double($1) })
                 XCTAssertEqual(reset.last, corrected, "The next session forms the whole phrase again")
             }
             model.cancel()
             model.holdButton(false)
-            try await waitFor { !panel.isVisible }
+            try await waitFor("overlay stage 10", state: { "recording=\(model.recording) preparingModel=\(model.preparingModel) busy=\(model.busy) status=\(model.status)" }) { !panel.isVisible }
         }
     }
 
@@ -213,7 +213,7 @@ final class OverlayPreviewTests: XCTestCase {
         }
 
         key(true)
-        try await waitFor { model.recording && panel.isVisible }
+        try await waitFor("overlay stage 11", state: { "recording=\(model.recording) preparingModel=\(model.preparingModel) busy=\(model.busy) status=\(model.status)" }) { model.recording && panel.isVisible }
         let anchor = try actualChip(in: panel)
         XCTAssertEqual(anchor.minY, screen.visibleFrame.minY + 18, accuracy: 0.01)
         speech.inputLevel = 0
@@ -284,34 +284,34 @@ final class OverlayPreviewTests: XCTestCase {
         panel.fitOnScreen()
         XCTAssertEqual(signalInk(try bitmap(), chip: anchor), 0)
         try captureState("released")
-        try await waitFor { !panel.isVisible }
+        try await waitFor("overlay stage 12", state: { "recording=\(model.recording) preparingModel=\(model.preparingModel) busy=\(model.busy) status=\(model.status)" }) { !panel.isVisible }
         key(true)
-        try await waitFor { model.recording && panel.isVisible }
+        try await waitFor("overlay stage 13", state: { "recording=\(model.recording) preparingModel=\(model.preparingModel) busy=\(model.busy) status=\(model.status)" }) { model.recording && panel.isVisible }
         model.cancel()
         key(false)
         panel.fitOnScreen()
         XCTAssertEqual(signalInk(try bitmap(), chip: anchor), 0)
         try captureState("canceled")
-        try await waitFor { !panel.isVisible }
+        try await waitFor("overlay stage 14", state: { "recording=\(model.recording) preparingModel=\(model.preparingModel) busy=\(model.busy) status=\(model.status)" }) { !panel.isVisible }
         key(true)
-        try await waitFor { model.recording && panel.isVisible }
+        try await waitFor("overlay stage 15", state: { "recording=\(model.recording) preparingModel=\(model.preparingModel) busy=\(model.busy) status=\(model.status)" }) { model.recording && panel.isVisible }
         speech.fail?("Fixture audio failure")
         key(false)
         panel.fitOnScreen()
         XCTAssertTrue(model.error)
         XCTAssertEqual(signalInk(try bitmap(), chip: anchor), 0)
-        try await waitFor { !panel.isVisible }
+        try await waitFor("overlay stage 16", state: { "recording=\(model.recording) preparingModel=\(model.preparingModel) busy=\(model.busy) status=\(model.status)" }) { !panel.isVisible }
 
         reduceMotion = true
         key(true)
-        try await waitFor { model.recording && panel.isVisible }
+        try await waitFor("overlay stage 17", state: { "recording=\(model.recording) preparingModel=\(model.preparingModel) busy=\(model.busy) status=\(model.status)" }) { model.recording && panel.isVisible }
         speech.update?(first)
         panel.fitOnScreen()
         XCTAssertEqual(signalInk(try bitmap(), chip: anchor), 0)
         try captureState("reduce-motion")
         model.cancel()
         key(false)
-        try await waitFor { !panel.isVisible }
+        try await waitFor("overlay stage 18", state: { "recording=\(model.recording) preparingModel=\(model.preparingModel) busy=\(model.busy) status=\(model.status)" }) { !panel.isVisible }
     }
 
     @MainActor func testSettingsAndDictationIndicatorAreIndependent() async throws {
@@ -336,7 +336,7 @@ final class OverlayPreviewTests: XCTestCase {
         XCTAssertFalse(panel.isVisible)
 
         model.holdButton(true)
-        try await waitFor { model.recording && panel.isVisible }
+        try await waitFor("overlay stage 19", state: { "recording=\(model.recording) preparingModel=\(model.preparingModel) busy=\(model.busy) status=\(model.status)" }) { model.recording && panel.isVisible }
         let anchor = try actualChip(in: panel)
         XCTAssertEqual(anchor.midX, screen.visibleFrame.midX, accuracy: 0.01)
         XCTAssertTrue(panel.ignoresMouseEvents)
@@ -349,7 +349,7 @@ final class OverlayPreviewTests: XCTestCase {
         XCTAssertTrue(model.recording)
         model.cancel()
         model.holdButton(false)
-        try await waitFor { !panel.isVisible }
+        try await waitFor("overlay stage 20", state: { "recording=\(model.recording) preparingModel=\(model.preparingModel) busy=\(model.busy) status=\(model.status)" }) { !panel.isVisible }
         XCTAssertFalse(settings.window.isVisible)
     }
 
@@ -369,12 +369,12 @@ final class OverlayPreviewTests: XCTestCase {
         XCTAssertTrue(panel.ignoresMouseEvents)
     }
 
-    @MainActor private func waitFor(_ predicate: () -> Bool) async throws {
+    @MainActor private func waitFor(_ label: String = #function, state: () -> String = { "" }, file: StaticString = #filePath, line: UInt = #line, _ predicate: () -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(3)
         while !predicate() && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
-        XCTAssertTrue(predicate())
+        XCTAssertTrue(predicate(), "Timed out at \(label): \(state())", file: file, line: line)
     }
 
     @MainActor private func actualChip(in panel: OverlayPanel) throws -> CGRect {
