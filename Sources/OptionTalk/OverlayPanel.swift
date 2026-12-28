@@ -87,10 +87,16 @@ final class OverlayPanel: NSPanel {
         content.addSubview(chip)
         contentView = content
         model.$machine.map(\.id).removeDuplicates().sink { [weak self] id in
-            guard let self, id != nil else { return }
+            guard let self, id != nil, !self.model.onboardingVisible else { return }
             notice?.cancel()
             notice = nil
             sessionDisplay = (foregroundScreen() ?? NSScreen.screens.first)?.panelDisplayID
+        }.store(in: &subscriptions)
+        model.$onboardingInput.map { $0 != .closed }.removeDuplicates().sink { [weak self] onboarding in
+            guard let self, onboarding else { return }
+            notice?.cancel()
+            notice = nil
+            scheduleFit()
         }.store(in: &subscriptions)
         model.clipboardRecovered.sink { [weak self] in self?.showClipboardNotice() }.store(in: &subscriptions)
         model.$inputLevel.removeDuplicates().combineLatest(model.$inputBands.removeDuplicates()).sink { [weak self] level, bands in
@@ -113,7 +119,7 @@ final class OverlayPanel: NSPanel {
     }
 
     func fitOnScreen() {
-        guard model.machine.phase.showsDictationIndicator || notice != nil else {
+        guard shouldPresent else {
             updateVisibility()
             voiceMeter = nil
             signal = nil
@@ -182,6 +188,10 @@ final class OverlayPanel: NSPanel {
         updateVisibility()
     }
 
+    private var shouldPresent: Bool {
+        model.showsDictationIndicator || (!model.onboardingVisible && notice != nil)
+    }
+
     private func showClipboardNotice() {
         notice?.cancel()
         notice = Task { [weak self] in
@@ -199,7 +209,7 @@ final class OverlayPanel: NSPanel {
     }
 
     private func updateVisibility(fadesNotice: Bool = false) {
-        let show = model.machine.phase.showsDictationIndicator || notice != nil
+        let show = shouldPresent
         guard show != presented else { return }
         presented = show
         visibilityRevision += 1

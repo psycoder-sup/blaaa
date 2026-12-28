@@ -6,9 +6,13 @@ import BlaaaCompanionLink
 
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation {
     let model: AppModel
+    private let firstOnboarding: Bool
+    private var onboarding: OnboardingWindow?
+    private let onboardingHint = OnboardingMenuHint()
     private lazy var updates = AppUpdater { [weak self] in self?.isUpdateBlocked == true }
     private var isUpdateBlocked: Bool {
-        model.busy || model.pronunciation.isActive || companion.hasPendingInsertion || ClipboardPaste.busy
+        model.busy || model.onboardingVisible || model.pronunciation.isActive ||
+            companion.hasPendingInsertion || ClipboardPaste.busy
     }
     private(set) var settingsWindow: SettingsWindow?
     private var previousDictationApp: NSRunningApplication?
@@ -30,7 +34,10 @@ import BlaaaCompanionLink
         },
         permitsClipboardFallback: { AX.allowsCompanionClipboardFallback() },
         store: companionStore,
-        allowsInsertion: { [weak self] in self?.model.busy == false }
+        allowsInsertion: { [weak self] in
+            guard let self else { return false }
+            return !model.busy && !model.onboardingVisible
+        }
     )
     private var companionSubscription: AnyCancellable?
     private var dictationStatusSubscription: AnyCancellable?
@@ -42,9 +49,10 @@ import BlaaaCompanionLink
     private let companionStore: (any RememberedDeviceStore)?
     private let settingsPresentation: (@MainActor (NSWindow) -> Void)?
 
-    init(model: AppModel, companionStore: (any RememberedDeviceStore)? = nil,
+    init(model: AppModel, firstOnboarding: Bool = false, companionStore: (any RememberedDeviceStore)? = nil,
          settingsPresentation: (@MainActor (NSWindow) -> Void)? = nil) {
         self.model = model
+        self.firstOnboarding = firstOnboarding
         self.companionStore = companionStore
         self.settingsPresentation = settingsPresentation
     }
@@ -95,10 +103,12 @@ import BlaaaCompanionLink
             Task { exit(await CompanionControlsFixtureCheck.run(self) ? 0 : 1) }
             return
         }
+        model.replayOnboarding = { [weak self] in self?.presentOnboarding() }
+        if firstOnboarding { presentOnboarding() }
         updates.start()
         model.launch()
         companionSubscription = model.$machine.map { $0.phase != .idle }.removeDuplicates().sink { [weak self] busy in
-            if busy { self?.companion.invalidateCaret() }
+            if busy, self?.model.onboardingVisible == false { self?.companion.invalidateCaret() }
         }
         if CommandLine.arguments.contains("--test-field") || CommandLine.arguments.contains("--button-check") { showTest() }
     }
@@ -144,6 +154,8 @@ import BlaaaCompanionLink
         let applicationItem = NSMenuItem()
         let applicationMenu = NSMenu(title: "Blaaa")
         applicationMenu.addItem(withTitle: L10n.text("menu.settings"), action: #selector(showSettings), keyEquivalent: ",").target = self
+        applicationMenu.addItem(withTitle: L10n.text("onboarding.closeWindow"),
+                                action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         applicationMenu.addItem(.separator())
         applicationMenu.addItem(withTitle: L10n.text("menu.quit"), action: #selector(quit), keyEquivalent: "q").target = self
         applicationItem.submenu = applicationMenu
@@ -165,6 +177,7 @@ import BlaaaCompanionLink
     @objc func showSettings() { presentSettings() }
 
     func presentSettings(_ section: SettingsSection? = nil, dictionary route: DictionaryRoute? = nil) {
+        if onboarding?.isOpen == true { presentOnboarding(); return }
         if settingsPresentation == nil { rememberDictationTarget() }
         if settingsWindow == nil {
             let settings = SettingsWindow(model: model, companion: companionControls(inTestWindow: false),
@@ -196,6 +209,28 @@ import BlaaaCompanionLink
         }
     }
 
+    private func presentOnboarding() {
+        let active = onboarding?.isOpen == true
+        let initialLaunch = firstOnboarding && onboarding == nil
+        guard active || initialLaunch ||
+                (!model.busy && !model.pronunciation.isActive &&
+                 !companion.hasPendingInsertion && !ClipboardPaste.busy) else { return }
+        onboardingHint.dismiss()
+        if onboarding == nil {
+            onboarding = OnboardingWindow(flow: OnboardingFlow(model: model)) { [weak self] in
+                guard let self, let button = statusItem?.button else { return }
+                onboardingHint.show(near: button)
+            }
+        }
+        if !active {
+            if !initialLaunch { companion.invalidateCaret() }
+            settingsWindow?.window.orderOut(nil)
+            testWindow?.orderOut(nil)
+        }
+        let replay = !firstOnboarding || UserDefaults.standard.bool(forKey: OnboardingPreferences.completed)
+        onboarding?.present(replay: replay)
+    }
+
     private func rememberDictationTarget() {
         if let frontmost = NSWorkspace.shared.frontmostApplication,
            frontmost.processIdentifier != ProcessInfo.processInfo.processIdentifier {
@@ -207,6 +242,7 @@ import BlaaaCompanionLink
     }
 
     private func holdFromSettings(_ down: Bool) {
+        guard !model.onboardingVisible else { return }
         if down, !model.busy {
             // Settings is key for editing. Return focus to the previous input app for
             // this explicit recording action, then capture the actual caret on release.
@@ -223,7 +259,10 @@ import BlaaaCompanionLink
 
     func applicationDidChangeScreenParameters(_ notification: Notification) {
         listeningPanel?.fitOnScreen()
+        onboardingHint.dismiss()
     }
+    func applicationDidBecomeActive(_ notification: Notification) { onboarding?.applicationDidBecomeActive() }
+    func applicationDidResignActive(_ notification: Notification) { onboarding?.applicationDidResignActive() }
     @objc func quit() { NSApp.terminate(nil) }
     func configureDictionaryAccess(in menu: NSMenu) {
         let item = menu.addItem(withTitle: L10n.text("settings.dictionary"), action: #selector(showDictionaryFromMenu), keyEquivalent: "")
@@ -259,6 +298,7 @@ import BlaaaCompanionLink
     @objc private func forgetCompanion() { companion.forgetDevice() }
 
     private func toggleReceiver(inTestWindow: Bool) {
+        guard !model.onboardingVisible else { return }
         if companion.enabled {
             companion.stop()
             if inTestWindow { restoreTestCaret() }
@@ -279,7 +319,7 @@ import BlaaaCompanionLink
         }
     }
     private func presentPairingCode(inTestWindow: Bool) {
-        guard let code = companion.pairingCode else { return }
+        guard !model.onboardingVisible, let code = companion.pairingCode else { return }
         let alert = NSAlert()
         alert.messageText = L10n.text("companion.pair")
         alert.informativeText = PairingEnrollment.current.usesLocalPIN
@@ -315,6 +355,7 @@ import BlaaaCompanionLink
         if let selection { editor.setSelectedRange(selection) }
     }
     @objc func showTest() {
+        guard !model.onboardingVisible else { presentOnboarding(); return }
         model.cancel(L10n.text("testField.opened"))
         if testWindow == nil {
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 394), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
@@ -340,6 +381,7 @@ import BlaaaCompanionLink
         restoreTestCaret()
     }
     @objc func checkDedicatedTarget() {
+        guard !model.onboardingVisible else { return }
         guard let window = testWindow, let field = testEditor else { return }
         model.cancel(L10n.text("testField.axStart"))
         NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil); window.makeFirstResponder(field)
@@ -366,6 +408,8 @@ import BlaaaCompanionLink
         }
     }
     func applicationWillTerminate(_ notification: Notification) {
+        onboardingHint.dismiss()
+        onboarding?.close()
         companion.stop()
         model.shutdown()
     }
@@ -380,7 +424,15 @@ MainActor.assumeIsolated {
         let model = AppModel(preferences: preferences, useNano: false, recordingCue: { _ in })
         delegate = AppDelegate(model: model, companionStore: LocalizationFixtureCheck.EmptyStore())
     } else {
-        delegate = AppDelegate(model: AppModel(dictionaryURL: fixture ? nil : DictionaryStore.localURL))
+        let defaults = UserDefaults.standard
+        let first = !fixture && OnboardingPreferences.shouldPresent(
+            defaults, domain: Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName,
+            priorAppData: FileManager.default.fileExists(atPath: DictionaryStore.localURL.path),
+            permissions: AppModel.systemPermissions()
+        )
+        delegate = AppDelegate(model: AppModel(dictionaryURL: fixture ? nil : DictionaryStore.localURL,
+                                               preferences: defaults, firstOnboarding: first),
+                               firstOnboarding: first)
     }
     app.delegate = delegate
     app.run()

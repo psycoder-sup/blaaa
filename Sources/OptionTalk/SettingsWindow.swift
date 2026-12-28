@@ -114,14 +114,14 @@ enum SettingsSection: String, CaseIterable {
 }
 
 enum SettingsGroup: String {
-    case session, shortcut, insertion, nano, apple, dictionary, permissions, diagnostics, diagnosticDetails, companion
+    case session, shortcut, insertion, nano, apple, dictionary, permissions, onboarding, diagnostics, diagnosticDetails, companion
 
     var section: SettingsSection {
         switch self {
         case .session, .shortcut, .insertion: return .dictation
         case .nano, .apple: return .models
         case .dictionary: return .dictionary
-        case .permissions, .diagnostics, .diagnosticDetails: return .permissions
+        case .permissions, .onboarding, .diagnostics, .diagnosticDetails: return .permissions
         case .companion: return .companion
         }
     }
@@ -142,7 +142,7 @@ struct SettingsSearchResult: Identifiable {
          L10n.searchText(destination.section.titleKey)].joined(separator: " ")
     }
 
-    static func find(_ query: String, hasTranscript: Bool, hasCorrections: Bool) -> [Self] {
+    static func find(_ query: String, hasTranscript: Bool, hasCorrections: Bool, hasOnboarding: Bool = false) -> [Self] {
         let terms = query.split(whereSeparator: \.isWhitespace)
         guard !terms.isEmpty else { return [] }
         let sections = SettingsSection.allCases.map {
@@ -167,6 +167,9 @@ struct SettingsSearchResult: Identifiable {
         }
         if hasCorrections {
             controls.append(("transcript.corrections", .session))
+        }
+        if hasOnboarding {
+            controls.append(("onboarding.replay", .onboarding))
         }
         let entries = sections + controls.map {
             Self(id: $0.0, destination: .init(section: $0.1.section, group: $0.1))

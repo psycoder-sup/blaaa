@@ -187,7 +187,8 @@ final class AudioBridge: @unchecked Sendable {
     let available: Bool
     let speech: PreparedSpeech?
 
-    static func load(locale: String, download: Bool, preload: Bool, isCurrent: () -> Bool) async throws -> AppleSpeechPreparation {
+    static func load(locale: String, download: Bool, preload: Bool, isCurrent: () -> Bool,
+                     reportDownload: (Progress) -> Void = { _ in }) async throws -> AppleSpeechPreparation {
         let chosen = try await LocalModule.select(locale)
         switch await AssetInventory.status(forModules: [chosen.module]) {
         case .unsupported: throw TalkError(L10n.text("models.unsupported"))
@@ -195,6 +196,8 @@ final class AudioBridge: @unchecked Sendable {
         default:
             guard download else { return .init(name: chosen.name, available: false, speech: nil) }
             if let request = try await AssetInventory.assetInstallationRequest(supporting: [chosen.module]) {
+                guard isCurrent() else { throw CancellationError() }
+                reportDownload(request.progress)
                 try await request.downloadAndInstall()
             }
         }

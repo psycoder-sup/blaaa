@@ -23,7 +23,8 @@ struct SettingsView: View {
     private var searching: Bool { navigation.isSearching }
     private var results: [SettingsSearchResult] {
         SettingsSearchResult.find(navigation.query, hasTranscript: model.finalTranscript != nil,
-                                  hasCorrections: !(model.finalTranscript?.corrections.isEmpty ?? true))
+                                  hasCorrections: !(model.finalTranscript?.corrections.isEmpty ?? true),
+                                  hasOnboarding: model.replayOnboarding != nil)
     }
 
     var body: some View {
@@ -364,6 +365,18 @@ struct SettingsView: View {
                 permission(L10n.text("permissions.inputMonitoring"), granted: model.inputMonitoring, action: model.requestInput)
             }
             .id(SettingsGroup.permissions)
+
+            if let replay = model.replayOnboarding {
+                group {
+                    row(L10n.text("onboarding.replay")) {
+                        Button(L10n.text("action.open"), action: replay)
+                            .disabled(model.busy || model.pronunciation.isActive)
+                            .accessibilityLabel(L10n.text("onboarding.replay"))
+                            .accessibilityIdentifier("BlaaaReplayOnboarding")
+                    }
+                }
+                .id(SettingsGroup.onboarding)
+            }
 
             group {
                 row(L10n.text("permissions.keyMonitoring")) { Button(L10n.text("permissions.reconnect")) { model.reconnect() } }
