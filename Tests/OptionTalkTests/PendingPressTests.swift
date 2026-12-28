@@ -13,7 +13,8 @@ import XCTest
         preferences: PendingPreferences(), useNano: false, saveNanoPreference: { _ in },
         loadApple: { _, _, _, _ in try await withCheckedThrowingContinuation { ready = $0 } },
         recordingCue: { _ in })
-      defer { model.shutdown() }
+      let panel = ProcessInfo.processInfo.environment["BLAAA_NATIVE_PENDING"] == "1" ? OverlayPanel(model: model, shouldReduceMotion: { true }) : nil
+      defer { model.shutdown(); panel?.orderOut(nil) }
       model.armSessionFixture()
       let side = model.keys.side
       func key(_ down: Bool) {
@@ -53,7 +54,8 @@ import XCTest
         preferences: PendingPreferences(), useNano: false, saveNanoPreference: { _ in },
         loadApple: { _, _, _, _ in .init(name: "ready", available: true, speech: nil) },
         recordingCue: { _ in })
-      defer { model.shutdown() }
+      let panel = ProcessInfo.processInfo.environment["BLAAA_NATIVE_PENDING"] == "1" ? OverlayPanel(model: model, shouldReduceMotion: { true }) : nil
+      defer { model.shutdown(); panel?.orderOut(nil) }
       model.armSessionFixture()
       await model.checkModel(download: false)
       let side = model.keys.side
@@ -98,7 +100,8 @@ import XCTest
         preferences: PendingPreferences(), useNano: false, saveNanoPreference: { _ in },
         loadApple: { _, _, _, _ in try await withCheckedThrowingContinuation { ready = $0 } },
         recordingCue: { _ in })
-      defer { model.shutdown() }
+      let panel = ProcessInfo.processInfo.environment["BLAAA_NATIVE_PENDING"] == "1" ? OverlayPanel(model: model, shouldReduceMotion: { true }) : nil
+      defer { model.shutdown(); panel?.orderOut(nil) }
       model.armSessionFixture()
       let preparation = Task { await model.checkModel(download: false) }
       while ready == nil { await Task.yield() }
@@ -129,6 +132,7 @@ import XCTest
       await preparation.value
       for _ in 0..<20 { await Task.yield() }
       XCTAssertEqual(speech.starts, ["held", "repressed"].contains(outcome) ? 1 : 0, outcome)
+      if let panel { panel.fitOnScreen(); XCTAssertEqual(panel.isVisible, model.recording, outcome); print("NATIVE_PENDING", outcome, "recording", model.recording, "visible", panel.isVisible, "starts", speech.starts) }
       if releaseBeforeReady {
         key(true)
         for _ in 0..<20 { await Task.yield() }
