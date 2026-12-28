@@ -144,18 +144,27 @@ final class DictionaryExperienceTests: XCTestCase {
             captures += 1
             return candidate
         })
-        let preferences = try XCTUnwrap(UserDefaults(suiteName: "dictionary-fixture.\(UUID())"))
-        let model = AppModel(sessionFixture: config, preferences: preferences, useNano: false)
+        let domain = "dictionary-fixture.\(UUID())"
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: domain))
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("dictionary-release-" + UUID().uuidString)
+        defer {
+            preferences.removePersistentDomain(forName: domain)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let model = AppModel(sessionFixture: config, dictionaryURL: folder.appendingPathComponent("dictionary.json"), preferences: preferences, useNano: false,
+                             loadApple: { _, _, _, _ in .init(name: "controlled ready", available: true, speech: nil) })
         try model.dictionary.save(.init(spelling: "DemoKit", aliases: ["데모킷"]))
         model.armSessionFixture()
         defer { model.shutdown() }
         model.holdButton(true)
         try await wait { model.recording }
+        print("DICTIONARY_STATE recording", model.machine.phase)
         XCTAssertEqual(model.preview, "원래 미리보기")
         XCTAssertTrue(model.machine.phase.showsDictationIndicator)
         XCTAssertEqual(captures, 0)
         candidate = releaseTarget
         model.holdButton(false)
+        print("DICTIONARY_STATE released", model.machine.phase, "captures", captures)
         XCTAssertEqual(captures, 1)
         XCTAssertTrue(model.busy)
         XCTAssertFalse(model.machine.phase.showsDictationIndicator)
@@ -164,6 +173,7 @@ final class DictionaryExperienceTests: XCTestCase {
         candidate = previousTarget
         speech.readyToFinish = true
         try await wait { !model.busy }
+        print("DICTIONARY_STATE finished", model.machine.phase, "finishes", speech.finishes)
         XCTAssertEqual(speech.finishes, 1)
         XCTAssertEqual(previousTarget.insertions, [])
         XCTAssertEqual(releaseTarget.insertions, ["🚀 DemoKit에서 설명"])
