@@ -20,6 +20,8 @@ import OptionTalkCore
     @Published var keyDiagnostic = L10n.text("keys.waiting")
     @Published var sessionEvents: [String] = []
     @Published var keyReceipt = L10n.text("keys.noEvent")
+    // A blocked press belongs to one preparation generation and is consumed once.
+    private var pendingPress: (fromButton: Bool, generation: Int)?
     private var buttonHeld = false
     private var buttonSession = false
     private var diagnosticButtonTarget: InsertionTarget?
@@ -65,6 +67,7 @@ import OptionTalkCore
     @Published var useNano: Bool {
         didSet {
             guard useNano != oldValue else { return }
+            pendingPress = nil
             saveNanoPreference(useNano)
             appleGeneration += 1
             preloadedSpeech = nil
@@ -294,7 +297,18 @@ import OptionTalkCore
     func checkModel(download: Bool) async {
         guard !shuttingDown, !preparingModel, !busy else { return }
         let generation = appleGeneration
-        preparingModel = true; defer { preparingModel = false }
+        preparingModel = true
+        defer {
+            preparingModel = false
+            if let pending = pendingPress, pending.generation == generation {
+                pendingPress = nil
+                if !shuttingDown, pending.generation == appleGeneration,
+                   pending.fromButton ? buttonHeld : keys.held {
+                    if modelReady { begin(fromButton: pending.fromButton) }
+                    else { status = modelStatus; error = true }
+                }
+            }
+        }
         let requested = locale
         var retryLatest = false
         defer { if !shuttingDown && (retryLatest || generation != appleGeneration) { Task { await checkModel(download: false) } } }
@@ -341,14 +355,15 @@ import OptionTalkCore
             } catch { diagnosticButtonTarget?.stopObserving(); diagnosticButtonTarget = nil; status = error.localizedDescription; self.error = true; PipelineDiagnostics.shared.record("BUTTON_TARGET_CHECK_FAILED") }
             return
         }
+        if !down { pendingPress = nil }
         if down { begin(fromButton: true) } else if buttonSession { release() }
     }
     private func begin(fromButton: Bool = false) {
-        guard !pronunciation.isActive, dictionaryIsKey?() != true else { return }
+        guard !shuttingDown, !pronunciation.isActive, dictionaryIsKey?() != true else { return }
         PipelineDiagnostics.shared.record("SESSION_BEGIN", fields: ["trigger": fromButton ? "button" : "global", "side": shortcut.rawValue])
         trace(L10n.text("keys.pressed", shortcut.localizedLabel))
         guard !busy else { trace(L10n.text("dictation.ignoredRepeat")); PipelineDiagnostics.shared.record("BLOCKED_BUSY"); return }
-        guard !preparingModel || activeNano != nil || appleModelReady else { status = L10n.text("models.stillLoading"); error = true; trace(status); PipelineDiagnostics.shared.record("BLOCKED_MODEL_LOADING"); return }
+        guard !preparingModel || activeNano != nil || appleModelReady else { pendingPress = (fromButton, appleGeneration); status = L10n.text("models.stillLoading"); error = true; trace(status); PipelineDiagnostics.shared.record("BLOCKED_MODEL_LOADING"); return }
         let speech: DictationSpeech
         if let sessionFixture {
             speech = sessionFixture.makeSpeech()
@@ -397,6 +412,7 @@ import OptionTalkCore
         }
     }
     private func release(captureTarget: Bool = true) {
+        pendingPress = nil
         PipelineDiagnostics.shared.record("SESSION_RELEASE")
         trace(L10n.text("keys.released", shortcut.localizedLabel))
         let wasPreparing: Bool
@@ -495,12 +511,14 @@ import OptionTalkCore
     }
     private func fail(_ message: String, id: UUID) {
         guard machine.id == id else { return }
+        pendingPress = nil
         PipelineDiagnostics.shared.record("SESSION_FAILED")
         cancelResources()
         status = message; error = true; trace(message)
         _ = machine.finish(id)
     }
     func cancel(_ reason: String = L10n.text("dictation.canceled")) {
+        pendingPress = nil
         guard machine.id != nil else { return }
         PipelineDiagnostics.shared.record("SESSION_CANCELLED")
         finalTranscript = nil

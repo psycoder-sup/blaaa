@@ -1,0 +1,112 @@
+import AppKit
+import XCTest
+
+@testable import OptionTalk
+
+@MainActor final class PendingPressTests: XCTestCase {
+  func testReleaseCancelAndErrorRestartsDuringPreparation() async throws {
+    for path in ["release", "cancel", "error"] {
+      var ready: CheckedContinuation<AppleSpeechPreparation, Error>?
+      let speech = PendingSpeech()
+      let model = AppModel(
+        sessionFixture: .init(pid: 0, allowPaste: false, makeSpeech: { speech }),
+        preferences: PendingPreferences(), useNano: false, saveNanoPreference: { _ in },
+        loadApple: { _, _, _, _ in try await withCheckedThrowingContinuation { ready = $0 } },
+        recordingCue: { _ in })
+      defer { model.shutdown() }
+      model.armSessionFixture()
+      let side = model.keys.side
+      func key(_ down: Bool) {
+        model.keys.receive(
+          type: .flagsChanged, code: side.keyCode, flags: down ? 0x80000 | side.deviceMask : 0)
+      }
+      key(true)
+      for _ in 0..<100 { await Task.yield() }
+      XCTAssertTrue(model.recording, path)
+      if path == "cancel" { model.cancel() }
+      if path == "error" { speech.failure?("fixture failure") }
+      key(false)
+      for _ in 0..<100 {
+        if ready != nil { break }
+        await Task.yield()
+      }
+      XCTAssertNotNil(ready, path)
+      try await Task.sleep(for: .milliseconds(12))
+      key(true)
+      key(true)
+      XCTAssertEqual(speech.starts, 1, path)
+      ready?.resume(returning: .init(name: "fixture", available: true, speech: nil))
+      ready = nil
+      for _ in 0..<100 { await Task.yield() }
+      XCTAssertTrue(model.recording, path)
+      XCTAssertEqual(speech.starts, 2, path)
+      model.cancel()
+      key(false)
+    }
+  }
+  func testHeldPressResumesExactlyOnceAndReleasedPressDoesNotResume() async throws {
+    for outcome in ["held", "repressed", "failed", "released", "canceled", "unavailable", "shortcut", "model", "shutdown"]
+    {
+      let releaseBeforeReady = outcome == "released"
+      var ready: CheckedContinuation<AppleSpeechPreparation, Error>?
+      let speech = PendingSpeech()
+      let model = AppModel(
+        sessionFixture: .init(pid: 0, allowPaste: false, makeSpeech: { speech }),
+        preferences: PendingPreferences(), useNano: false, saveNanoPreference: { _ in },
+        loadApple: { _, _, _, _ in try await withCheckedThrowingContinuation { ready = $0 } },
+        recordingCue: { _ in })
+      defer { model.shutdown() }
+      model.armSessionFixture()
+      let preparation = Task { await model.checkModel(download: false) }
+      while ready == nil { await Task.yield() }
+      let side = model.keys.side
+      func key(_ down: Bool) {
+        model.keys.receive(
+          type: .flagsChanged, code: side.keyCode, flags: down ? 0x80000 | side.deviceMask : 0)
+      }
+      key(true)
+      XCTAssertEqual(speech.starts, 0)
+      if releaseBeforeReady { key(false) }
+      if outcome == "repressed" { key(false); key(true); key(true) }
+      if outcome == "canceled" { model.cancel() }
+      if outcome == "shortcut" { model.shortcut = .right }
+      if outcome == "model" { model.useNano = true }
+      if outcome == "shutdown" { model.shutdown() }
+      try await Task.sleep(for: .milliseconds(100))
+      if outcome == "failed" { ready?.resume(throwing: TalkError("fixture unavailable")) }
+      else { ready?.resume(returning: .init(name: "fixture", available: outcome != "unavailable", speech: nil)) }
+      await preparation.value
+      for _ in 0..<20 { await Task.yield() }
+      XCTAssertEqual(speech.starts, ["held", "repressed"].contains(outcome) ? 1 : 0, outcome)
+      if releaseBeforeReady {
+        key(true)
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(speech.starts, 1)
+      }
+      model.cancel()
+      key(false)
+    }
+  }
+}
+private final class PendingPreferences: UserDefaults, @unchecked Sendable {
+  override func object(forKey: String) -> Any? { nil }
+  override func string(forKey: String) -> String? { nil }
+  override func bool(forKey: String) -> Bool { false }
+  override func set(_ value: Any?, forKey: String) {}
+}
+@MainActor private final class PendingSpeech: DictationSpeech {
+  var failure: ((String) -> Void)?
+  var starts = 0
+  var inputLevel = 0
+  var inputBands = BandSnapshot.zero
+  func start(
+    locale: String, preloaded: PreparedSpeech?, onFailure: @escaping (String) -> Void,
+    update: @escaping (String) -> Void
+  ) async throws {
+    starts += 1
+    failure = onFailure
+  }
+  func endInput() {}
+  func finish() async throws -> String { "fixture" }
+  func cancel() {}
+}
