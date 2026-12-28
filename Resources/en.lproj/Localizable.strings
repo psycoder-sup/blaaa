@@ -352,3 +352,13 @@
 "onboarding.replay" = "Replay Setup";
 "onboarding.hint" = "Blaaa lives here";
 "onboarding.closeWindow" = "Close Window";
+
+/* Manual recovery after an unconfirmed delivery. */
+"recovery.unconfirmedReady" = "Insertion is unconfirmed. Text is copied. Check for delayed insertion before pasting once to avoid duplicates.";
+"recovery.skipped" = "Text was not copied because the clipboard, session, or safe target changed. Check the field for delayed insertion, then use Copy Text if needed.";
+"recovery.failed" = "Copy failed. The previous clipboard was preserved or restored. Check for delayed insertion, then try Copy Text.";
+"recovery.restoreFailed" = "Copy or clipboard restoration failed. Use Restore Clipboard to retry restoring the previous copy before copying again. Check for delayed insertion before pasting.";
+"recovery.explicitReady" = "Text copied. Check for delayed insertion before pasting once.";
+"recovery.restore" = "Restore Clipboard";
+"recovery.restored" = "Previous clipboard restored.";
+"indicator.clipboardUnconfirmed" = "Copied. Check for delayed insertion before pasting once.";

@@ -101,7 +101,7 @@ import XCTest
         }
     }
 
-    func testUnconfirmedDirectWriteThatReachesEditorDoesNotEmitCopyNotice() async throws {
+    func testUnconfirmedDirectWritePreparesManualCopyWithDelayedInsertionWarning() async throws {
         let target = RecoveryTarget()
         let fixture = try RecoveryFixture(capture: { target })
         defer { fixture.close() }
@@ -114,7 +114,9 @@ import XCTest
         try await fixture.finish()
         XCTAssertEqual(Array(editor.string.utf16), Array(RecoveryFixture.corrected.utf16))
 
-        fixture.assertPreserved("previous copy")
+        XCTAssertEqual(fixture.board.string(forType: .string), RecoveryFixture.corrected)
+        XCTAssertEqual(fixture.pasteboard.writes, 1)
+        XCTAssertEqual(fixture.model.status, L10n.text("recovery.unconfirmedReady"))
         XCTAssertEqual(fixture.model.text, RecoveryFixture.corrected)
     }
 
@@ -184,7 +186,7 @@ import XCTest
         XCTAssertTrue(otherEditor.string.isEmpty)
     }
 
-    func testPostedPasteWithDelayedEditorUpdateOrNoReadDoesNotEmitCopyNotice() async throws {
+    func testPostedPasteWithDelayedEditorUpdatePreparesManualCopyWithoutReposting() async throws {
         for editorAcceptsPaste in [false, true] {
             let target = RecoveryTarget()
             let fixture = try RecoveryFixture(capture: { target })
@@ -196,7 +198,7 @@ import XCTest
             try await fixture.release()
             fixture.speech.ready = true
             try await waitForRecovery { target.attempts == 1 }
-            let outcome = try await ClipboardPaste.run(RecoveryFixture.corrected, on: fixture.pasteboard, fallback: fallback,
+            let outcome = try await ClipboardPaste.run(RecoveryFixture.corrected, on: fixture.pasteboard, fallback: fallback, recovery: target.recovery,
                                                        verifyPaste: { !editor.string.isEmpty }, canPost: { true }, post: {
                 posts += 1
                 if editorAcceptsPaste { queuedPayload = fixture.board.string(forType: .string) }
@@ -205,10 +207,10 @@ import XCTest
             target.complete(.unconfirmed("Posted paste could not be confirmed"))
             try await fixture.finish()
             XCTAssertEqual(fixture.model.text, RecoveryFixture.corrected)
-            XCTAssertEqual(fixture.recoveryEvents, 0)
+            XCTAssertEqual(fixture.recoveryEvents, 1)
 
-            XCTAssertEqual(fixture.board.string(forType: .string), "previous copy")
-            XCTAssertEqual(fixture.pasteboard.writes, 2)
+            XCTAssertEqual(fixture.board.string(forType: .string), RecoveryFixture.corrected)
+            XCTAssertEqual(fixture.pasteboard.writes, 3)
             if let queuedPayload {
                 editor.insertText(queuedPayload, replacementRange: NSRange(location: 0, length: 0))
             }
@@ -216,7 +218,7 @@ import XCTest
             XCTAssertEqual(Array(editor.string.utf16), Array(expected.utf16))
             XCTAssertEqual(posts, 1)
             XCTAssertEqual(target.attempts, 1)
-            XCTAssertEqual(fixture.recoveryEvents, 0)
+            XCTAssertEqual(fixture.recoveryEvents, 1)
         }
     }
 
@@ -286,7 +288,7 @@ import XCTest
         fixture.pasteboard.rejectWrites = true
         try await fixture.release()
         try await fixture.finish()
-        XCTAssertEqual(fixture.pasteboard.writes, 1)
+        XCTAssertEqual(fixture.pasteboard.writes, 2)
         XCTAssertNotEqual(fixture.model.status, AppModel.clipboardRecoveryStatus)
         XCTAssertTrue(fixture.model.error)
         XCTAssertEqual(fixture.recoveryEvents, 0)
@@ -360,6 +362,8 @@ import XCTest
     }
 
     func close() {
+        pasteboard.rejectWrites = false
+        _ = ClipboardPaste.restorePending()
         model.shutdown()
         board.releaseGlobally()
         try? FileManager.default.removeItem(at: directory)
@@ -449,6 +453,7 @@ import XCTest
 @MainActor private final class RecoveryTarget: DictationInsertionTarget {
     private var callback: CheckedContinuation<DictationDelivery, Never>?
     private(set) var attempts = 0
+    private(set) var recovery: ClipboardPaste.Recovery?
     private(set) var stopped = false
     func invalidate() {}
     func validate(text: String) -> Bool { true }
@@ -456,6 +461,7 @@ import XCTest
     func insert(_ text: String, allowPaste: Bool, recovery: ClipboardPaste.Recovery?,
                 forceSelectedTextForFixture: Bool) async -> DictationDelivery {
         attempts += 1
+        self.recovery = recovery
         XCTAssertEqual(text, RecoveryFixture.corrected)
         return await withCheckedContinuation { callback = $0 }
     }

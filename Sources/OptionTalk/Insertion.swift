@@ -43,11 +43,12 @@ import OptionTalkCore
         return !isSecure(focused)
     }
     static func allowsDictationClipboardRecovery() -> Bool {
-        guard !IsSecureEventInputEnabled() else { return false }
-        let focused = AX.focused() ?? NSWorkspace.shared.frontmostApplication.flatMap {
-            element(AXUIElementCreateApplication($0.processIdentifier), kAXFocusedUIElementAttribute)
-        }
-        return focused.map { !isSecure($0) } ?? true
+        guard !IsSecureEventInputEnabled(), AXIsProcessTrusted(),
+              let app = NSWorkspace.shared.frontmostApplication,
+              let focused = focused(in: app.processIdentifier),
+              let role = get(focused, kAXRoleAttribute) as? String,
+              [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(role) else { return false }
+        return !isSecure(focused)
     }
     static func range(_ element: AXUIElement) -> CFRange? {
         guard let value = get(element, kAXSelectedTextRangeAttribute), CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
@@ -101,6 +102,7 @@ struct ProtectedInsertion: LocalizedError {
 }
 
 @MainActor protocol DictationInsertionTarget: AnyObject {
+    var targetBundleID: String? { get }
     func invalidate()
     func validate(text: String) -> Bool
     func stopObserving()
@@ -108,7 +110,12 @@ struct ProtectedInsertion: LocalizedError {
                 forceSelectedTextForFixture: Bool) async -> DictationDelivery
 }
 
+extension DictationInsertionTarget {
+    var targetBundleID: String? { nil }
+}
+
 @MainActor final class InsertionTarget: DictationInsertionTarget {
+    var targetBundleID: String? { application.bundleIdentifier }
     let pid: pid_t
     private let application: NSRunningApplication
     private let launchDate: Date?
@@ -206,18 +213,20 @@ struct ProtectedInsertion: LocalizedError {
         let selectedTextWritable = AX.settable(element, kAXSelectedTextAttribute)
         // Choose a route before writing. Some web editors acknowledge AXSelectedText without applying it.
         let pasteFirst = allowPaste && web && !forceSelectedTextForFixture
+        recovery?.request?.route(selectedTextWritable && !pasteFirst ? .direct : allowPaste ? .paste : .none, allowPaste: allowPaste, web: web)
         if selectedTextWritable && !pasteFirst {
             guard !Task.isCancelled, validate(text: text) else {
                 if !Task.isCancelled, AX.isSecure(element) { return .protected }
                 return .notDelivered(L10n.text("insertion.stoppedTargetChanged"))
             }
             let result = AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFString)
+            recovery?.request?.response(result.rawValue)
             PipelineDiagnostics.shared.record("AX_INSERT_RESPONSE", fields: ["pid": String(pid), "code": String(result.rawValue), "web": String(web)])
             // Any issued write can be asynchronous. Read it back, but never send a second write.
             if (AX.get(element, kAXValueAttribute) as? String)?.utf16.elementsEqual(expected.utf16) != true {
                 try? await Task.sleep(nanoseconds: 180_000_000)
             }
-            if !Task.isCancelled, verifyValue(expected, route: "ax", textLength: text.count) {
+            if !Task.isCancelled, verifyValue(expected, route: "ax", textLength: text.count, request: recovery?.request) {
                 return .inserted(L10n.text("insertion.confirmed"))
             }
             return .unconfirmed(L10n.text("insertion.unconfirmed"))
@@ -253,6 +262,7 @@ struct ProtectedInsertion: LocalizedError {
                        isCurrent: () -> Bool = { true }, fallback: ClipboardPaste.Fallback? = nil,
                        recovery: ClipboardPaste.Recovery? = nil) async throws -> Delivery {
         guard CGPreflightPostEventAccess() else {
+            recovery?.request?.clipboard(.rejected)
             throw TalkError(L10n.text("insertion.pastePermission"))
         }
         guard let down = CGEvent(keyboardEventSource: nil, virtualKey: 9, keyDown: true),
@@ -265,9 +275,10 @@ struct ProtectedInsertion: LocalizedError {
         }
         let result = try await ClipboardPaste.run(text, on: recovery?.board ?? NSPasteboard.general,
                                                   fallback: recovery?.fallback ?? fallback,
-                                                  expectedClipboardChange: recovery?.fallback.changeAtRelease,
+                                                  recovery: recovery,
+                                                  expectedClipboardChange: recovery?.expectedChange,
                                                   verifyPaste: forCompanion ? nil : {
-            self.verifyValue(expected, route: "paste", textLength: text.count)
+            self.verifyValue(expected, route: "paste", textLength: text.count, request: recovery?.request)
         }, canPost: {
             self.validate(text: text) &&
                 CGEventSource.flagsState(.combinedSessionState)
@@ -293,109 +304,17 @@ struct ProtectedInsertion: LocalizedError {
         return .inserted
     }
 
-    private func verifyValue(_ expected: String, route: String, textLength: Int) -> Bool {
+    private func verifyValue(_ expected: String, route: String, textLength: Int, request: InsertionRequest? = nil) -> Bool {
         let actual = AX.get(element, kAXValueAttribute) as? String
         if actual?.utf16.elementsEqual(expected.utf16) == true {
+            request?.verification(.verified, route: route == "ax" ? .direct : .paste)
             PipelineDiagnostics.shared.record("AX_INSERT_VERIFIED", fields: ["pid": String(pid), "characters": String(textLength), "route": route])
             return true
         }
         let state = actual == nil ? "unavailable" : actual == initial.value ? "unchanged" : "different"
+        request?.verification(actual == nil ? .unavailable : actual == initial.value ? .unchanged : .different,
+                              route: route == "ax" ? .direct : .paste)
         PipelineDiagnostics.shared.record("AX_INSERT_UNVERIFIED", fields: ["pid": String(pid), "route": route, "valueState": state])
         return false
-    }
-}
-
-@MainActor protocol InsertionPasteboard {
-    var changeCount: Int { get }
-    var pasteboardItems: [NSPasteboardItem]? { get }
-    func prepareForNewContents(with options: NSPasteboard.ContentsOptions) -> Int
-    func writeObjects(_ objects: [any NSPasteboardWriting]) -> Bool
-}
-
-extension NSPasteboard: InsertionPasteboard {}
-
-/// Coordinates temporary clipboard ownership across the two Blaaa dictation paths.
-@MainActor enum ClipboardPaste {
-    private(set) static var busy = false
-
-    struct Fallback {
-        let changeAtRelease: Int
-        let allowsCopy: @MainActor () -> Bool
-    }
-
-    @MainActor struct Recovery {
-        let board: any InsertionPasteboard
-        let fallback: Fallback
-
-        func copy(_ text: String) -> Bool { ClipboardPaste.copy(text, on: board, fallback: fallback) }
-    }
-
-    enum Outcome { case posted, copiedWithoutPosting, unconfirmed }
-
-    static func copy(_ text: String, on clipboard: any InsertionPasteboard = NSPasteboard.general, fallback: Fallback) -> Bool {
-        guard !busy, !Task.isCancelled, clipboard.changeCount == fallback.changeAtRelease,
-              fallback.allowsCopy() else { return false }
-        // Unlike a temporary paste, this is deliberately the new user clipboard content.
-        let item = NSPasteboardItem()
-        guard item.setString(text, forType: .string), clipboard.changeCount == fallback.changeAtRelease else { return false }
-        let ownedChange = clipboard.prepareForNewContents(with: .currentHostOnly)
-        return clipboard.changeCount == ownedChange && clipboard.writeObjects([item]) && clipboard.changeCount == ownedChange
-    }
-
-    static func run(_ text: String, on clipboard: any InsertionPasteboard = NSPasteboard.general,
-                    fallback: Fallback? = nil, expectedClipboardChange: Int? = nil, verifyPaste: (() -> Bool)? = nil,
-                    canPost: () -> Bool, post: () -> Void) async throws -> Outcome {
-        guard !busy, !Task.isCancelled, canPost() else {
-            throw TalkError(L10n.text("insertion.pasteStateChanged"))
-        }
-        busy = true
-        defer { busy = false }
-
-        let originalChange = clipboard.changeCount
-        if let expectedClipboardChange, originalChange != expectedClipboardChange {
-            throw TalkError(L10n.text("insertion.clipboardChanged"))
-        }
-        let saved = try (clipboard.pasteboardItems ?? []).map { item in
-            let copy = NSPasteboardItem()
-            for type in item.types {
-                guard let data = item.data(forType: type), copy.setData(data, forType: type) else {
-                    throw TalkError(L10n.text("insertion.clipboardPreserve"))
-                }
-            }
-            return copy
-        }
-        let payload = NSPasteboardItem()
-        guard payload.setString(text, forType: .string), canPost(), !Task.isCancelled,
-              clipboard.changeCount == originalChange else {
-            throw TalkError(L10n.text("insertion.pasteSafety"))
-        }
-        let ownedChange = clipboard.prepareForNewContents(with: .currentHostOnly)
-        var keepFallback = false
-        defer {
-            if !keepFallback && InsertionPolicy.shouldRestoreClipboard(ownedChange: ownedChange, currentChange: clipboard.changeCount) {
-                let restoredChange = clipboard.prepareForNewContents(with: .currentHostOnly)
-                if !saved.isEmpty, clipboard.changeCount == restoredChange { _ = clipboard.writeObjects(saved) }
-            }
-        }
-        guard clipboard.changeCount == ownedChange, clipboard.writeObjects([payload]) else {
-            throw TalkError(L10n.text("insertion.clipboardWrite"))
-        }
-        guard canPost(), !Task.isCancelled, clipboard.changeCount == ownedChange else {
-            if let fallback, originalChange == fallback.changeAtRelease, !Task.isCancelled,
-               fallback.allowsCopy(), clipboard.changeCount == ownedChange {
-                keepFallback = true
-                return .copiedWithoutPosting
-            }
-            throw TalkError(L10n.text("insertion.targetOrClipboardChanged"))
-        }
-        post()
-        // Keep the already queued event from reading the restored clipboard on cancellation.
-        await Task.detached {
-            try? await Task.sleep(for: .milliseconds(400))
-        }.value
-        if let verifyPaste, Task.isCancelled || !verifyPaste() {
-            return .unconfirmed
-        }
-        return .posted
     }
 }

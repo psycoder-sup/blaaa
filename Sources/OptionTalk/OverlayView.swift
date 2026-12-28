@@ -94,7 +94,8 @@ struct OverlayView: View {
     private var panelContent: some View {
         if showsClipboardNotice {
             let shape = RoundedRectangle(cornerRadius: 14)
-            Text(L10n.text("indicator.clipboard"))
+            Text(L10n.text(model.status == AppModel.unconfirmedClipboardRecoveryStatus
+                           ? "indicator.clipboardUnconfirmed" : "indicator.clipboard"))
                 .font(.system(size: 14, weight: .medium))
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 12)

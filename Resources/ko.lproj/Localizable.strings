@@ -352,3 +352,13 @@
 "onboarding.replay" = "설정 안내 다시 보기";
 "onboarding.hint" = "여기서 Blaaa를 열어요";
 "onboarding.closeWindow" = "윈도우 닫기";
+
+/* Manual recovery after an unconfirmed delivery. */
+"recovery.unconfirmedReady" = "입력 반영을 확인하지 못했습니다. 텍스트를 복사했습니다. 중복을 피하려면 늦게 입력됐는지 확인한 뒤 한 번만 붙여넣으세요.";
+"recovery.skipped" = "클립보드·세션·안전한 입력 대상이 바뀌어 복사하지 않았습니다. 늦게 입력됐는지 확인한 뒤 필요하면 텍스트 복사를 사용하세요.";
+"recovery.failed" = "복사하지 못했습니다. 이전 클립보드는 보존하거나 복원했습니다. 늦게 입력됐는지 확인한 뒤 텍스트 복사를 다시 시도하세요.";
+"recovery.restoreFailed" = "복사 또는 클립보드 복원에 실패했습니다. 다시 복사하기 전에 클립보드 복원으로 이전 내용을 복원해 보세요. 붙여넣기 전에 늦게 입력됐는지 확인하세요.";
+"recovery.explicitReady" = "텍스트를 복사했습니다. 늦게 입력됐는지 확인한 뒤 한 번만 붙여넣으세요.";
+"recovery.restore" = "클립보드 복원";
+"recovery.restored" = "이전 클립보드를 복원했습니다.";
+"indicator.clipboardUnconfirmed" = "복사했습니다. 늦게 입력됐는지 확인한 뒤 한 번만 붙여넣으세요.";

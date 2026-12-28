@@ -467,8 +467,10 @@ struct SettingsView: View {
             if !model.busy {
                 HStack {
                     Button(L10n.text("transcript.copy")) {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(result.corrected, forType: .string)
+                        model.copyFinalTranscript()
+                    }
+                    if model.clipboardRestoreAvailable {
+                        Button(L10n.text("recovery.restore")) { model.restoreClipboard() }
                     }
                     Button(L10n.text("transcript.addEntry")) { model.openDictionary?(.selectAlias(result.id)) }
                 }

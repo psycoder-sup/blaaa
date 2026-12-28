@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import Combine
+import Carbon
 import Speech
 import SwiftUI
 import OptionTalkCore
@@ -11,6 +12,7 @@ enum OnboardingInput: Equatable {
 
 @MainActor final class AppModel: ObservableObject {
     static let clipboardRecoveryStatus = L10n.text("dictation.clipboardRecovery")
+    static let unconfirmedClipboardRecoveryStatus = L10n.text("recovery.unconfirmedReady")
     let clipboardRecovered = PassthroughSubject<Void, Never>()
     @Published var status = ""
     private let preferences: UserDefaults
@@ -513,6 +515,7 @@ enum OnboardingInput: Equatable {
             finishPractice(speech, id: id)
             return
         }
+        let releasedBundleID = sessionFixture == nil ? NSWorkspace.shared.frontmostApplication?.bundleIdentifier : "local.blaaa.fixture"
         let clipboard = sessionFixture == nil ? NSPasteboard.general : sessionFixture?.clipboard
         let clipboardChange = clipboard?.changeCount
         // The trigger release chooses the only candidate destination, before speech finalization suspends.
@@ -532,14 +535,16 @@ enum OnboardingInput: Equatable {
         } else {
             captureFailure = TalkError(L10n.text("dictation.releaseTarget"))
         }
+        let request = InsertionRequest(bundleID: target?.targetBundleID ?? releasedBundleID)
+        request.captured(target != nil)
         let isCurrent = { [weak self] in self?.machine.id == id && !Task.isCancelled }
         let allowsRecovery = sessionFixture?.allowsClipboardRecovery ?? AX.allowsDictationClipboardRecovery
         let recovery: ClipboardPaste.Recovery?
         if let clipboard, let clipboardChange {
-            let safeAtRelease = !(captureFailure is ProtectedInsertion) && (target != nil || allowsRecovery())
+            let safeAtRelease = !(captureFailure is ProtectedInsertion) && allowsRecovery()
             recovery = .init(board: clipboard, fallback: .init(changeAtRelease: clipboardChange) {
                 safeAtRelease && isCurrent() && allowsRecovery()
-            })
+            }, request: request)
         } else {
             recovery = nil
         }
@@ -553,6 +558,7 @@ enum OnboardingInput: Equatable {
                     return
                 }
                 let transcript = publishFinalTranscript(final)
+                transcriptRequest = request
                 guard isCurrent() else { return }
                 guard !transcript.corrected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     fail(L10n.text("dictation.noSpeech"), id: id)
@@ -571,26 +577,45 @@ enum OnboardingInput: Equatable {
                 } else {
                     result = .notDelivered(captureFailure?.localizedDescription ?? L10n.text("dictation.noTarget"))
                 }
-                guard isCurrent() else { return }
-                if case .notDelivered = result, recovery?.copy(transcript.corrected) == true {
-                    result = .fallbackCopied
+                guard isCurrent() else { request.ended(.stale); return }
+                switch result {
+                case .inserted: request.ended(.verified)
+                case .unconfirmed: request.ended(.unconfirmed)
+                case .notDelivered, .fallbackCopied: request.ended(.notDelivered)
+                case .protected: request.ended(.protected)
                 }
+                let copyOutcome: ClipboardPaste.CopyOutcome?
+                switch result {
+                case .notDelivered, .unconfirmed:
+                    copyOutcome = recovery?.copyResult(transcript.corrected) ?? .skipped
+                default: copyOutcome = nil
+                }
+                if recovery == nil, let copyOutcome { request.recovery(copyOutcome) }
+                if case .fallbackCopied = result, copyOutcome == nil { request.recovery(.ready) }
+                clipboardRestoreAvailable = ClipboardPaste.hasPendingRestore
+                if case .notDelivered = result, copyOutcome == .ready { result = .fallbackCopied }
                 let message: String
                 switch result {
-                case .inserted(let details), .unconfirmed(let details):
-                    message = details
+                case .inserted(let details):
+                    message = clipboardRestoreAvailable ? L10n.text("recovery.restoreFailed") : details
+                case .unconfirmed:
+                    message = L10n.text(copyOutcome == .ready ? "recovery.unconfirmedReady" :
+                        copyOutcome == .restoreFailed ? "recovery.restoreFailed" :
+                        copyOutcome == .failed ? "recovery.failed" : "recovery.skipped")
                 case .fallbackCopied:
                     PipelineDiagnostics.shared.record("FINAL_COPIED_TO_CLIPBOARD")
                     message = Self.clipboardRecoveryStatus
                 case .notDelivered(let failure):
-                    fail(L10n.text("dictation.copyFromSettings", failure), id: id)
+                    let copyMessage = L10n.text(copyOutcome == .restoreFailed ? "recovery.restoreFailed" : copyOutcome == .failed ? "recovery.failed" : "recovery.skipped")
+                    fail(failure + " " + copyMessage, id: id)
                     return
                 case .protected:
                     fail(ProtectedInsertion().localizedDescription, id: id)
                     return
                 }
-                _ = machine.finish(id); cancelResources(); status = message; error = false
+                _ = machine.finish(id); cancelResources(); status = message; error = clipboardRestoreAvailable || (copyOutcome != nil && copyOutcome != .ready)
                 if case .fallbackCopied = result { clipboardRecovered.send() }
+                else if copyOutcome == .ready { clipboardRecovered.send() }
             } catch { if machine.id == id { fail(error.localizedDescription, id: id) } }
         }
     }
@@ -707,6 +732,28 @@ enum OnboardingInput: Equatable {
         } catch { status = L10n.text("fixture.speechFailed", error.localizedDescription); self.error = true; PipelineDiagnostics.shared.record("FIXTURE_FAILED") }
         trace(status)
     }
+    @Published private(set) var clipboardRestoreAvailable = false
+    private var transcriptRequest: InsertionRequest?
+    func copyFinalTranscript() {
+        guard !busy, let finalTranscript else { return }
+        let board = sessionFixture?.clipboard ?? NSPasteboard.general
+        let permitsCopy = sessionFixture?.allowsClipboardRecovery ?? { !IsSecureEventInputEnabled() }
+        let result = ClipboardPaste.copyResult(finalTranscript.corrected, on: board,
+            fallback: .init(changeAtRelease: board.changeCount) { [weak self] in
+                self?.busy == false && self?.finalTranscript?.id == finalTranscript.id && permitsCopy()
+            })
+        transcriptRequest?.recovery(result)
+        status = L10n.text(result == .ready ? "recovery.explicitReady" : result == .restoreFailed ? "recovery.restoreFailed" : result == .failed ? "recovery.failed" : "recovery.skipped")
+        error = result != .ready
+        clipboardRestoreAvailable = ClipboardPaste.hasPendingRestore
+    }
+    func restoreClipboard() {
+        let result = ClipboardPaste.restorePending()
+        status = L10n.text(result == .ready ? "recovery.restored" : result == .skipped ? "recovery.skipped" : "recovery.restoreFailed")
+        error = result != .ready
+        clipboardRestoreAvailable = ClipboardPaste.hasPendingRestore
+    }
+
     func shutdown() {
         shuttingDown = true
         appleGeneration += 1

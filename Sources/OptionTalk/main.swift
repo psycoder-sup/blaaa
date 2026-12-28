@@ -115,10 +115,11 @@ import BlaaaCompanionLink
     func configureInterface() {
         listeningPanel = OverlayPanel(model: model)
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        dictationStatusSubscription = model.$status.map { $0 == AppModel.clipboardRecoveryStatus }
-            .removeDuplicates().sink { [weak self] copied in
-                let message = copied ? AppModel.clipboardRecoveryStatus : "Blaaa"
-                self?.statusItem.button?.image = NSImage(systemSymbolName: copied ? "document.on.clipboard" : "waveform",
+        dictationStatusSubscription = model.$status.map { status -> String? in
+            [AppModel.clipboardRecoveryStatus, AppModel.unconfirmedClipboardRecoveryStatus].contains(status) ? status : nil
+        }.removeDuplicates().sink { [weak self] recovery in
+                let message = recovery ?? "Blaaa"
+                self?.statusItem.button?.image = NSImage(systemSymbolName: recovery != nil ? "document.on.clipboard" : "waveform",
                                                        accessibilityDescription: message)
                 self?.statusItem.button?.toolTip = message
             }
