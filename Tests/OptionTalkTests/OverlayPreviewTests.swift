@@ -179,9 +179,9 @@ final class OverlayPreviewTests: XCTestCase {
         model.armSessionFixture()
         let side = model.keys.side
         func key(_ down: Bool) {
-            print("KEY_BEFORE", down, "held", model.keys.held, "phase", model.machine.phase, "busy", model.busy, "preparing", model.preparingModel, "ready", model.modelReady)
+            print("KEY_BEFORE", down, "held", model.keys.held, "phase", model.machine.phase, "busy", model.busy, "preparing", model.preparingModel, "ready", model.modelReady, "pending", String(describing: Mirror(reflecting: model).children.first { $0.label == "pendingPress" }?.value))
             model.keys.receive(type: .flagsChanged, code: side.keyCode, flags: down ? 0x80000 | side.deviceMask : 0)
-            print("KEY_AFTER", down, "held", model.keys.held, "phase", model.machine.phase, "events", model.sessionEvents)
+            print("KEY_AFTER", down, "held", model.keys.held, "phase", model.machine.phase, "events", model.sessionEvents, "pending", String(describing: Mirror(reflecting: model).children.first { $0.label == "pendingPress" }?.value))
         }
         var reduceMotion = false
         let panel = OverlayPanel(model: model, foregroundScreen: { screen }, shouldReduceMotion: { reduceMotion })
