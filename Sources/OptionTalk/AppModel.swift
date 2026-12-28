@@ -659,6 +659,8 @@ enum OnboardingInput: Equatable {
         guard machine.id != nil else { return }
         PipelineDiagnostics.shared.record("SESSION_CANCELLED")
         if practiceSession { practiceResult = nil } else { finalTranscript = nil }
+        // Stop microphone capture before the state observer emits stop feedback.
+        if recording { speech?.endInput() }
         machine.cancel(); cancelResources(); status = reason; error = true; trace(reason)
     }
     func armSessionFixture() {

@@ -7,9 +7,13 @@ final class RecordingFeedbackTests: XCTestCase {
     @MainActor func testCuesFollowActualCaptureAndNeverPlayForFailedPreparation() async throws {
         let speech = FeedbackFixtureSpeech()
         var played: [(RecordingCue, Bool)] = []
+        let domain = "recording-feedback.\(UUID())"
+        let preferences = UserDefaults(suiteName: domain)!
+        defer { preferences.removePersistentDomain(forName: domain) }
         let model = AppModel(sessionFixture: .init(pid: 0, allowPaste: false, makeSpeech: { speech }),
-                             useNano: false, saveNanoPreference: { _ in },
-                             recordingCue: { cue in if let cue { played.append((cue, speech.capturing)) } })
+                             preferences: preferences, useNano: false, saveNanoPreference: { _ in },
+                             loadApple: { _, _, _, _ in .init(name: "controlled ready", available: true, speech: nil) },
+                             recordingCue: { cue in if let cue { speech.events.append("cue:\(cue):capturing=\(speech.capturing)"); played.append((cue, speech.capturing)) } })
         defer { model.shutdown() }
 
         speech.startFails = true
@@ -42,6 +46,7 @@ final class RecordingFeedbackTests: XCTestCase {
             try await wait { !model.busy }
         }
         XCTAssertEqual(played.map(\.0), [.start, .stop, .start, .stop])
+        print("FEEDBACK_EVENTS", speech.events)
         XCTAssertEqual(speech.finishes, 1)
     }
 
@@ -89,6 +94,7 @@ final class RecordingFeedbackTests: XCTestCase {
     let inputLevel = 0
     var startFails = false
     var canStart = true
+    var events: [String] = []
     private(set) var capturing = false
     private(set) var finishes = 0
 
@@ -97,10 +103,11 @@ final class RecordingFeedbackTests: XCTestCase {
         if startFails { throw TalkError("Synthetic capture failure") }
         while !canStart { try await Task.sleep(for: .milliseconds(10)) }
         capturing = true
+        events.append("capture:start")
     }
 
-    func endInput() { capturing = false }
-    func cancel() { capturing = false }
+    func endInput() { events.append("capture:end"); capturing = false }
+    func cancel() { events.append("capture:cancel"); capturing = false }
 
     func finish() async throws -> String {
         finishes += 1
