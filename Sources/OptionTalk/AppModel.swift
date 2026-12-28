@@ -362,6 +362,11 @@ import OptionTalkCore
         guard !shuttingDown, !pronunciation.isActive, dictionaryIsKey?() != true else { return }
         PipelineDiagnostics.shared.record("SESSION_BEGIN", fields: ["trigger": fromButton ? "button" : "global", "side": shortcut.rawValue])
         trace(L10n.text("keys.pressed", shortcut.localizedLabel))
+        if case .processing = machine.phase {
+            pendingPress = (fromButton, appleGeneration)
+            PipelineDiagnostics.shared.record("PENDING_FINALIZATION_PRESS")
+            return
+        }
         guard !busy else { trace(L10n.text("dictation.ignoredRepeat")); PipelineDiagnostics.shared.record("BLOCKED_BUSY"); return }
         guard !preparingModel || activeNano != nil || appleModelReady else { pendingPress = (fromButton, appleGeneration); status = L10n.text("models.stillLoading"); error = true; trace(status); PipelineDiagnostics.shared.record("BLOCKED_MODEL_LOADING"); return }
         let speech: DictationSpeech
@@ -511,7 +516,6 @@ import OptionTalkCore
     }
     private func fail(_ message: String, id: UUID) {
         guard machine.id == id else { return }
-        pendingPress = nil
         PipelineDiagnostics.shared.record("SESSION_FAILED")
         cancelResources()
         status = message; error = true; trace(message)
@@ -560,8 +564,13 @@ import OptionTalkCore
         speech?.cancel(); speech = nil; target?.stopObserving(); target = nil
         stopMeter(); preview = ""
         buttonSession = false
-        if !shuttingDown, !useNano, preloadedSpeech == nil {
-            Task { await checkModel(download: false) }
+        Task {
+            guard !shuttingDown else { return }
+            if !useNano, preloadedSpeech == nil { await checkModel(download: false) }
+            guard let pending = pendingPress, !busy, !preparingModel, modelReady,
+                  pending.generation == appleGeneration else { return }
+            pendingPress = nil
+            if pending.fromButton ? buttonHeld : keys.held { begin(fromButton: pending.fromButton) }
         }
     }
     func runAudioFixture(_ url: URL) async {

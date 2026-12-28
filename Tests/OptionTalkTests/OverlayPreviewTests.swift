@@ -66,7 +66,8 @@ final class OverlayPreviewTests: XCTestCase {
         _ = NSApplication.shared
         let speech = OverlayFixtureSpeech()
         let model = AppModel(sessionFixture: .init(pid: 0, allowPaste: false, makeSpeech: { speech }),
-                             useNano: false, saveNanoPreference: { _ in })
+                             useNano: false, saveNanoPreference: { _ in },
+                             loadApple: { _, _, _, _ in .init(name: "synthetic ready", available: true, speech: nil) })
         defer { model.shutdown() }
         let directory = ProcessInfo.processInfo.environment["BLAAA_OVERLAY_EVIDENCE_DIR"].map {
             URL(fileURLWithPath: $0, isDirectory: true)
@@ -84,6 +85,7 @@ final class OverlayPreviewTests: XCTestCase {
             let host = try XCTUnwrap(panel.contentView)
 
             func capture(_ text: String, named name: String) async throws -> [[Int]] {
+                let received = Date()
                 speech.update?(text)
                 panel.fitOnScreen()
                 XCTAssertEqual(panel.frame.height, 78, "The full one-line layout is available before the ink forms")
@@ -93,6 +95,7 @@ final class OverlayPreviewTests: XCTestCase {
                     host.layoutSubtreeIfNeeded()
                     let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
                     host.cacheDisplay(in: host.bounds, to: bitmap)
+                    print("NATIVE_FRAME", name, bitmaps.count, Date().timeIntervalSince(received), "pixels", bitmap.pixelsWide, bitmap.pixelsHigh, "points", bitmap.size)
                     bitmaps.append(bitmap)
                 }
                 if let directory {
@@ -104,6 +107,8 @@ final class OverlayPreviewTests: XCTestCase {
                 }
                 return bitmaps.map { image in
                     let scale = CGFloat(image.pixelsWide) / image.size.width
+                    let background = image.colorAt(x: Int(14 * scale), y: Int(8 * scale))!.usingColorSpace(.deviceRGB)!
+                    let darkSurface = max(background.redComponent, background.greenComponent, background.blueComponent) < 0.4
                     let advance = ("안" as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 14, weight: .medium)]).width
                     return (0..<5).map { index in
                         var ink = 0
@@ -111,7 +116,7 @@ final class OverlayPreviewTests: XCTestCase {
                             for y in Int(8 * scale)..<Int(27 * scale) {
                                 guard let color = image.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
                                       color.alphaComponent > 0.7,
-                                      max(color.redComponent, color.greenComponent, color.blueComponent) < 0.63,
+                                      (darkSurface ? min(color.redComponent, color.greenComponent, color.blueComponent) > 0.63 : max(color.redComponent, color.greenComponent, color.blueComponent) < 0.63),
                                       abs(color.redComponent - color.blueComponent) < 0.05 else { continue }
                                 ink += 1
                             }
@@ -168,12 +173,15 @@ final class OverlayPreviewTests: XCTestCase {
         let screen = try XCTUnwrap(NSScreen.screens.first)
         let speech = OverlayFixtureSpeech()
         let model = AppModel(sessionFixture: .init(pid: 0, allowPaste: false, makeSpeech: { speech }),
-                             useNano: false, saveNanoPreference: { _ in })
+                             useNano: false, saveNanoPreference: { _ in },
+                             loadApple: { _, _, _, _ in .init(name: "synthetic ready", available: true, speech: nil) })
         defer { model.shutdown() }
         model.armSessionFixture()
         let side = model.keys.side
         func key(_ down: Bool) {
+            print("KEY_BEFORE", down, "held", model.keys.held, "phase", model.machine.phase, "busy", model.busy, "preparing", model.preparingModel, "ready", model.modelReady)
             model.keys.receive(type: .flagsChanged, code: side.keyCode, flags: down ? 0x80000 | side.deviceMask : 0)
+            print("KEY_AFTER", down, "held", model.keys.held, "phase", model.machine.phase, "events", model.sessionEvents)
         }
         var reduceMotion = false
         let panel = OverlayPanel(model: model, foregroundScreen: { screen }, shouldReduceMotion: { reduceMotion })

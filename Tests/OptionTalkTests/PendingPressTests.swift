@@ -44,9 +44,52 @@ import XCTest
       key(false)
     }
   }
+  func testRepressDuringFinalizationWaitsForCompletionAndHonorsReleaseAndCancel() async throws {
+    for outcome in ["held", "released", "canceled"] {
+      let speech = PendingSpeech()
+      speech.holdFinish = true
+      let model = AppModel(
+        sessionFixture: .init(pid: 0, allowPaste: false, makeSpeech: { speech }),
+        preferences: PendingPreferences(), useNano: false, saveNanoPreference: { _ in },
+        loadApple: { _, _, _, _ in .init(name: "ready", available: true, speech: nil) },
+        recordingCue: { _ in })
+      defer { model.shutdown() }
+      model.armSessionFixture()
+      await model.checkModel(download: false)
+      let side = model.keys.side
+      func key(_ down: Bool) {
+        model.keys.receive(
+          type: .flagsChanged, code: side.keyCode, flags: down ? 0x80000 | side.deviceMask : 0)
+      }
+      key(true)
+      for _ in 0..<100 { await Task.yield() }
+      XCTAssertTrue(model.recording)
+      key(false)
+      for _ in 0..<100 {
+        if speech.finishPending != nil { break }
+        await Task.yield()
+      }
+      XCTAssertNotNil(speech.finishPending)
+      XCTAssertTrue(model.busy)
+      XCTAssertFalse(model.recording)
+      key(true)
+      key(true)
+      XCTAssertEqual(speech.starts, 1)
+      if outcome == "released" { key(false) }
+      if outcome == "canceled" { model.cancel() }
+      speech.finishPending?.resume(returning: "fixture")
+      speech.finishPending = nil
+      for _ in 0..<100 { await Task.yield() }
+      XCTAssertEqual(speech.starts, outcome == "held" ? 2 : 1, outcome)
+      model.cancel()
+      key(false)
+    }
+  }
   func testHeldPressResumesExactlyOnceAndReleasedPressDoesNotResume() async throws {
-    for outcome in ["held", "repressed", "failed", "released", "canceled", "unavailable", "shortcut", "model", "shutdown"]
-    {
+    for outcome in [
+      "held", "repressed", "failed", "released", "canceled", "unavailable", "shortcut", "model",
+      "shutdown",
+    ] {
       let releaseBeforeReady = outcome == "released"
       var ready: CheckedContinuation<AppleSpeechPreparation, Error>?
       let speech = PendingSpeech()
@@ -67,14 +110,22 @@ import XCTest
       key(true)
       XCTAssertEqual(speech.starts, 0)
       if releaseBeforeReady { key(false) }
-      if outcome == "repressed" { key(false); key(true); key(true) }
+      if outcome == "repressed" {
+        key(false)
+        key(true)
+        key(true)
+      }
       if outcome == "canceled" { model.cancel() }
       if outcome == "shortcut" { model.shortcut = .right }
       if outcome == "model" { model.useNano = true }
       if outcome == "shutdown" { model.shutdown() }
       try await Task.sleep(for: .milliseconds(100))
-      if outcome == "failed" { ready?.resume(throwing: TalkError("fixture unavailable")) }
-      else { ready?.resume(returning: .init(name: "fixture", available: outcome != "unavailable", speech: nil)) }
+      if outcome == "failed" {
+        ready?.resume(throwing: TalkError("fixture unavailable"))
+      } else {
+        ready?.resume(
+          returning: .init(name: "fixture", available: outcome != "unavailable", speech: nil))
+      }
       await preparation.value
       for _ in 0..<20 { await Task.yield() }
       XCTAssertEqual(speech.starts, ["held", "repressed"].contains(outcome) ? 1 : 0, outcome)
@@ -95,6 +146,8 @@ private final class PendingPreferences: UserDefaults, @unchecked Sendable {
   override func set(_ value: Any?, forKey: String) {}
 }
 @MainActor private final class PendingSpeech: DictationSpeech {
+  var holdFinish = false
+  var finishPending: CheckedContinuation<String, Never>?
   var failure: ((String) -> Void)?
   var starts = 0
   var inputLevel = 0
@@ -107,6 +160,9 @@ private final class PendingPreferences: UserDefaults, @unchecked Sendable {
     failure = onFailure
   }
   func endInput() {}
-  func finish() async throws -> String { "fixture" }
+  func finish() async throws -> String {
+    if holdFinish { return await withCheckedContinuation { finishPending = $0 } }
+    return "fixture"
+  }
   func cancel() {}
 }
