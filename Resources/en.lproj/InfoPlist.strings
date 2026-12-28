@@ -1,0 +1,3 @@
+"NSMicrophoneUsageDescription" = "Blaaa uses the microphone for dictation and pronunciation recordings. Speech is converted to text on this Mac.";
+"NSSpeechRecognitionUsageDescription" = "Blaaa offers dictation using Apple’s on-device speech recognition.";
+"NSLocalNetworkUsageDescription" = "Blaaa receives finished dictation from the iPhone you pair when the receiver is on.";

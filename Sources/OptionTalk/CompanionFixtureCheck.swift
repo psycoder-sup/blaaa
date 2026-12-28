@@ -63,7 +63,7 @@ import Network
             }, store: FixtureStore()) { true }
             try receiver.start(code: code, advertise: false)
             defer { receiver.stop() }
-            try await wait("loopback listener") { receiver.status == "Ready to pair" && receiver.port != nil }
+            try await wait("loopback listener") { receiver.status == L10n.text("companion.ready") && receiver.port != nil }
             guard let port = receiver.port else { return false }
             let channel = CompanionChannel(NWConnection(host: "127.0.0.1", port: port, using: code.parameters()))
             defer { channel.close() }

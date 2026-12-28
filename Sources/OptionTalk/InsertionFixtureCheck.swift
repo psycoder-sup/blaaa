@@ -25,11 +25,16 @@ import AppKit
             print("capture \(AX.describe(target.element)) web=\(AX.isWebContent(target.element))")
             if mode == "moved" { target.invalidate() }
             target.stopObserving()
-            var verified = false
-            do {
-                _ = try await target.insert("한🙂", allowPaste: ["paste", "noop", "moved"].contains(mode), forceSelectedTextForFixture: mode == "baseline")
-                verified = true
-            } catch { print("insertion: \(error.localizedDescription)") }
+            let delivery = await target.insert("한🙂", allowPaste: ["paste", "noop", "moved"].contains(mode),
+                                               forceSelectedTextForFixture: mode == "baseline")
+            let verified: Bool
+            switch delivery {
+            case .inserted: verified = true
+            case .unconfirmed(let reason), .notDelivered(let reason):
+                print("insertion: \(reason)")
+                verified = false
+            case .protected, .fallbackCopied: verified = false
+            }
             try await Task.sleep(nanoseconds: 600_000_000)
             let observed = AX.get(target.element, kAXValueAttribute) as? String
             let expectsMutation = !["noop", "moved", "baseline"].contains(mode)

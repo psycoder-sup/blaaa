@@ -42,7 +42,7 @@ replace_bundle() {
 if [[ "$mode" == --install-staged ]]; then
     [[ -d "$pending" && -f build/pending/.bundle-inputs ]]
     ensure_not_running
-    codesign --verify --strict "$pending"
+    codesign --verify --deep --strict "$pending"
     existing_requirement="$(codesign -d -r- "$app" 2>&1 | sed -n '/^designated => /p')"
     pending_requirement="$(codesign -d -r- "$pending" 2>&1 | sed -n '/^designated => /p')"
     [[ -n "$existing_requirement" && "$existing_requirement" == "$pending_requirement" ]] || { print -u2 'Staged app signing identity did not match.'; exit 1; }
@@ -74,9 +74,10 @@ if [[ "$identity" != - ]] && ! security find-identity -v -p codesigning | /usr/b
     print -u2 'The pinned signing identity is unavailable in this shell. Existing app was left untouched; run from an authorized local terminal.'
     exit 1
 fi
-fingerprint="$(shasum -a 256 build/swift/release/OptionTalk Resources/Info.plist Resources/Blaaa.icns)"$'\n'"$identity"
+localizations=(Resources/{en,ko}.lproj)
+fingerprint="$(shasum -a 256 build/swift/release/OptionTalk Resources/Info.plist Resources/Blaaa.icns Package.resolved scripts/sparkle-bundle.sh Resources/{en,ko}.lproj/*.strings)"$'\n'"$identity"
 if [[ -z "$mode" && -f build/.bundle-inputs && "$(cat build/.bundle-inputs)" == "$fingerprint" ]]; then
-    if codesign --verify --strict "$app"; then
+    if codesign --verify --deep --strict "$app"; then
         print "Unchanged signed app preserved: $app"
         exit 0
     fi
@@ -90,8 +91,10 @@ mkdir -p "$staging/Contents/MacOS" "$staging/Contents/Resources"
 cp build/swift/release/OptionTalk "$staging/Contents/MacOS/OptionTalk"
 cp Resources/Info.plist "$staging/Contents/Info.plist"
 cp Resources/Blaaa.icns "$staging/Contents/Resources/Blaaa.icns"
+cp -R "$localizations[@]" "$staging/Contents/Resources/"
+scripts/sparkle-bundle.sh local "$staging" "$PWD/build/swift" "$identity"
 codesign --force --sign "$identity" --timestamp=none --identifier local.optiontalk.mac "$staging"
-codesign --verify --strict "$staging"
+codesign --verify --deep --strict "$staging"
 if [[ "$mode" == --stage ]]; then
     mkdir -p "${pending:h}"
     replace_bundle "$staging" "$pending"

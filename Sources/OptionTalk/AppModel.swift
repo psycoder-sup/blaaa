@@ -1,21 +1,33 @@
 import AppKit
 import AVFoundation
+import Combine
+import Carbon
 import Speech
 import SwiftUI
 import OptionTalkCore
 
+enum OnboardingInput: Equatable {
+    case closed, paused, practice(OnboardingLanguage)
+}
+
 @MainActor final class AppModel: ObservableObject {
-    @Published var status = "왼쪽 Option을 누른 채 말하세요"
-    @Published var shortcut = OptionSide(rawValue: UserDefaults.standard.string(forKey: "optionSide") ?? "left") ?? .left {
+    static let clipboardRecoveryStatus = L10n.text("dictation.clipboardRecovery")
+    static let unconfirmedClipboardRecoveryStatus = L10n.text("recovery.unconfirmedReady")
+    let clipboardRecovered = PassthroughSubject<Void, Never>()
+    @Published var status = ""
+    private let preferences: UserDefaults
+    @Published var shortcut: OptionSide {
         didSet {
-            UserDefaults.standard.set(shortcut.rawValue, forKey: "optionSide")
-            cancel("단축키 변경으로 취소했습니다."); keys.select(shortcut)
-            status = "\(shortcut.label)을 누른 채 말하세요"; error = false
+            preferences.set(shortcut.rawValue, forKey: "optionSide")
+            cancel(L10n.text("dictation.changedShortcut")); keys.select(shortcut)
+            status = L10n.text("dictation.holdShortcut", shortcut.localizedLabel); error = false
         }
     }
-    @Published var keyDiagnostic = "키 이벤트 대기 중"
+    @Published var keyDiagnostic = L10n.text("keys.waiting")
     @Published var sessionEvents: [String] = []
-    @Published var keyReceipt = "실제 Option 이벤트: 아직 수신 없음"
+    @Published var keyReceipt = L10n.text("keys.noEvent")
+    // A blocked press belongs to one preparation generation and is consumed once.
+    private var pendingPress: (fromButton: Bool, generation: Int)?
     private var buttonHeld = false
     private var buttonSession = false
     private var diagnosticButtonTarget: InsertionTarget?
@@ -24,7 +36,7 @@ import OptionTalkCore
     var text: String { finalTranscript?.corrected ?? "" }
     @Published private(set) var machine = SessionMachine() {
         didSet {
-            guard oldValue.phase != machine.phase else { return }
+            guard oldValue.phase != machine.phase, !practiceSession else { return }
             switch (oldValue.phase, machine.phase) {
             case (_, .preparing): recordingCue(nil)
             case (.preparing, .recording): recordingCue(.start)
@@ -40,26 +52,38 @@ import OptionTalkCore
     }
     @Published private var runningAudioFixture = false
     @Published private(set) var inputLevel = 0
+    @Published private(set) var inputBands = BandSnapshot.zero
     @Published var error = false
-    @Published var expanded = false
-    @Published var locale = UserDefaults.standard.string(forKey: "locale") ?? "ko-KR" {
+    var openSettings: ((SettingsSection) -> Void)?
+    @Published var locale: String {
         didSet {
             guard locale != oldValue else { return }
-            UserDefaults.standard.set(locale, forKey: "locale")
-            cancel("언어 변경으로 취소했습니다.")
+            preferences.set(locale, forKey: "locale")
+            cancel(L10n.text("dictation.changedLanguage"))
+            appleGeneration += 1
             appleModelReady = false
             preloadedSpeech = nil
-            modelStatus = "선택한 언어의 모델을 확인하는 중…"
+            modelStatus = L10n.text("models.checking")
             Task { await checkModel(download: false) }
         }
     }
-    @Published var allowPaste = UserDefaults.standard.bool(forKey: "allowPaste") {
-        didSet { UserDefaults.standard.set(allowPaste, forKey: "allowPaste") }
+    @Published var allowPaste: Bool {
+        didSet { preferences.set(allowPaste, forKey: "allowPaste") }
+    }
+    @Published var nanoRecognitionLanguage: NanoRecognitionLanguage {
+        didSet {
+            preferences.set(nanoRecognitionLanguage.rawValue, forKey: "nanoRecognitionLanguage")
+            if nano != nil { nanoStatus = L10n.text(nanoRecognitionLanguage == .korean ? "models.nanoReadyKorean" : "models.nanoReady") }
+        }
     }
     @Published var useNano: Bool {
         didSet {
             guard useNano != oldValue else { return }
+            pendingPress = nil
             saveNanoPreference(useNano)
+            appleGeneration += 1
+            preloadedSpeech = nil
+            if !useNano { Task { await checkModel(download: false) } }
             updateNanoAvailability()
         }
     }
@@ -68,13 +92,18 @@ import OptionTalkCore
     private let saveNanoPreference: (Bool) -> Void
     private let loadNano: () async throws -> NanoSpeechRuntime?
     private var nanoLoad: Task<Void, Never>?
-    @Published var modelStatus = "온디바이스 모델 확인 중…"
+    private var nanoGeneration = 0
+    private var appleGeneration = 0
+    private let loadApple: (String, Bool, Bool, () -> Bool) async throws -> AppleSpeechPreparation
+    private var shuttingDown = false
+    var hasPreloadedAppleSpeech: Bool { preloadedSpeech != nil }
+    @Published var modelStatus = L10n.text("models.checkingOnDevice")
     @Published private(set) var appleModelReady = false
     private var activeNano: NanoSpeechRuntime? { useNano ? nano : nil }
     var modelReady: Bool { activeNano != nil || appleModelReady }
 
     func makeDictationSpeech() -> DictationSpeech {
-        if let activeNano { return NanoSpeechSession(runtime: activeNano) }
+        if let activeNano { return NanoSpeechSession(runtime: activeNano, recognitionLanguage: nanoRecognitionLanguage) }
         return SpeechSession()
     }
     var showsLivePreview: Bool { recording && !preview.isEmpty }
@@ -96,32 +125,52 @@ import OptionTalkCore
     let dictionary: DictionaryStore
     let pronunciation = PronunciationCapture()
     var dictionaryIsKey: (() -> Bool)?
+    var replayOnboarding: (() -> Void)?
+    var didChangePermissions: ((PermissionState) -> Void)?
+    @Published private(set) var onboardingInput = OnboardingInput.closed
+    var onboardingVisible: Bool { onboardingInput != .closed }
+    var showsDictationIndicator: Bool { !onboardingVisible && machine.phase.showsDictationIndicator }
+    private var practiceSession = false
+    private var practiceSpeech: PreparedSpeech?
+    @Published private(set) var practiceResult: String?
     var openDictionary: ((DictionaryRoute) -> Void)?
     let keys = GlobalKeys()
     init(
         sessionFixture: SessionFixtureConfiguration? = nil,
         dictionaryURL: URL? = nil,
-        useNano: Bool = UserDefaults.standard.object(forKey: "useNano") as? Bool ?? true,
-        saveNanoPreference: @escaping (Bool) -> Void = { UserDefaults.standard.set($0, forKey: "useNano") },
+        preferences: UserDefaults = .standard,
+        firstOnboarding: Bool = false,
+        useNano: Bool? = nil,
+        saveNanoPreference: ((Bool) -> Void)? = nil,
         loadNano: @escaping () async throws -> NanoSpeechRuntime? = { try await NanoSpeechRuntime.loadInstalled() },
+        loadApple: @escaping (String, Bool, Bool, () -> Bool) async throws -> AppleSpeechPreparation = { try await AppleSpeechPreparation.load(locale: $0, download: $1, preload: $2, isCurrent: $3) },
         recordingCue: ((RecordingCue?) -> Void)? = nil
     ) {
         self.sessionFixture = sessionFixture
+        self.preferences = preferences
+        nanoRecognitionLanguage = NanoRecognitionLanguage(rawValue: preferences.string(forKey: "nanoRecognitionLanguage") ?? "") ?? .automatic
         dictionary = DictionaryStore(url: dictionaryURL)
-        self.useNano = useNano
-        self.saveNanoPreference = saveNanoPreference
+        shortcut = OptionSide(rawValue: preferences.string(forKey: "optionSide") ?? "left") ?? .left
+        locale = preferences.string(forKey: "locale") ?? (firstOnboarding
+            ? OnboardingLanguage.preferred(in: Locale.preferredLanguages).rawValue : "ko-KR")
+        allowPaste = preferences.bool(forKey: "allowPaste")
+        let nanoEnabled = useNano ?? (preferences.object(forKey: "useNano") as? Bool) ?? !firstOnboarding
+        self.useNano = nanoEnabled
+        self.saveNanoPreference = saveNanoPreference ?? { preferences.set($0, forKey: "useNano") }
         self.loadNano = loadNano
+        self.loadApple = loadApple
         self.recordingCue = recordingCue ?? (sessionFixture == nil ? RecordingCuePlayer().update : { _ in })
-        nanoStatus = useNano ? "Cohere Nano · 모델 확인 중…" : "Cohere Nano · 꺼짐"
+        nanoStatus = nanoEnabled ? L10n.text("models.nanoChecking") : L10n.text("models.nanoOff")
+        status = L10n.text("dictation.holdShortcut", shortcut.localizedLabel)
     }
     var showTestField: (() -> Void)?
-    var accessibilityLabel: String {
-        let version = ProcessInfo.processInfo.operatingSystemVersion
-        return PermissionState.accessibilityLabel(major: version.majorVersion, minor: version.minorVersion)
-    }
+    var accessibilityLabel: String { L10n.text(L10n.accessibilityPermissionKey) }
     var permissions: PermissionState { PermissionState(microphone: microphone, accessibility: accessibility, inputMonitoring: inputMonitoring) }
     var permissionDiagnostic: String {
-        "AXIsProcessTrusted(): \(accessibility)\n마이크: \(microphone) · 입력 모니터링: \(inputMonitoring)\n이벤트 탭: \(keys.connected ? "연결됨" : "연결 안 됨") · \(shortcut.label)\n\(keyDiagnostic)\n로그: \(PipelineDiagnostics.shared.url.path)\nPID: \(ProcessInfo.processInfo.processIdentifier)\n실행 앱: \(Bundle.main.bundleURL.path)"
+        L10n.text("permissions.report", String(accessibility), String(microphone), String(inputMonitoring),
+                  L10n.text(keys.connected ? "keys.connected" : "keys.disconnected"), shortcut.localizedLabel,
+                  keyDiagnostic, PipelineDiagnostics.shared.url.path,
+                  String(ProcessInfo.processInfo.processIdentifier), Bundle.main.bundleURL.path)
     }
     private func trace(_ event: String) {
         sessionEvents.append(Date().formatted(date: .omitted, time: .standard) + " " + event)
@@ -130,7 +179,7 @@ import OptionTalkCore
     func checkShortcut() {
         guard !busy else { return }
         let result = keys.selfCheck(); keys.select(shortcut)
-        trace(result); status = result; error = !result.contains("통과")
+        trace(result.message); status = result.message; error = !result.passed
     }
     func reportDedicatedCheck(_ report: String, passed: Bool) {
         trace(report); status = report; error = !passed
@@ -141,18 +190,18 @@ import OptionTalkCore
         keys.onDiagnostic = { [weak self] event in self?.keyDiagnostic = event }
         keys.onLiveOption = { [weak self] count, code in
             guard let self else { return }
-            let label = code == 58 ? "왼쪽" : "오른쪽"
-            self.keyReceipt = "실제 \(label) Option 수신 \(count)회 · " + Date().formatted(date: .omitted, time: .standard)
-            if code != self.shortcut.keyCode && !self.busy {
-                self.status = "현재 \(self.shortcut.label)이 선택됐습니다. 받은 \(label) 키는 녹음을 시작하지 않습니다."
+            let received: OptionSide = code == 58 ? .left : .right
+            self.keyReceipt = L10n.text("keys.receipt", received.localizedLabel, Int64(count), Date().formatted(date: .omitted, time: .standard))
+            if code != self.shortcut.keyCode && !self.busy && self.onboardingInput != .paused {
+                self.status = L10n.text("keys.otherOption", self.shortcut.localizedLabel, received.localizedLabel)
             }
         }
         keys.onPointerRelease = { [weak self] in if self?.buttonHeld == true { self?.holdButton(false) } }
         keys.select(shortcut)
-        status = "\(shortcut.label)을 누른 채 말하세요"
+        status = L10n.text("dictation.holdShortcut", shortcut.localizedLabel)
         refreshPermissions()
         configureKeyActions()
-        if !keys.start() { status = "키 감시 연결 실패 · 입력 모니터링 권한을 확인해 주세요."; error = true }
+        if !keys.start() { status = L10n.text("keys.accessFailure"); error = true }
         timer = Timer(timeInterval: 0.12, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
@@ -160,7 +209,7 @@ import OptionTalkCore
                 if self.pronunciation.state == .recording, !self.microphone { self.pronunciation.cancel() }
                 switch self.machine.phase {
                 case .preparing, .recording:
-                    if !self.microphone || (!self.buttonSession && !self.inputMonitoring) { self.cancel("권한 변경으로 취소했습니다.") }
+                    if !self.microphone || (!self.buttonSession && !self.inputMonitoring) { self.cancel(L10n.text("dictation.permissionsChanged")) }
                 case .processing:
                     _ = self.target?.validate(text: "check")
                 case .idle: break
@@ -174,47 +223,58 @@ import OptionTalkCore
         sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 self?.pronunciation.cancel()
-                self?.cancel("잠자기로 취소했습니다.")
+                self?.cancel(L10n.text("dictation.sleep"))
             }
         }
-        Task { await checkModel(download: false) }
-        updateNanoAvailability()
+        if !onboardingVisible {
+            Task { await checkModel(download: false) }
+            updateNanoAvailability()
+        }
     }
 
     func updateNanoAvailability() {
+        guard !shuttingDown else { return }
+        nanoGeneration += 1
+        let generation = nanoGeneration
+        nanoLoad?.cancel()
         guard useNano else {
             nanoLoad?.cancel()
             nano = nil
-            nanoStatus = "Cohere Nano · 꺼짐"
+            nanoStatus = L10n.text("models.nanoOff")
             return
         }
-        nanoStatus = "Cohere Nano · 미리 불러오는 중…"
+        nanoStatus = L10n.text("models.nanoLoading")
         let previous = nanoLoad
         nanoLoad = Task { [weak self, loadNano] in
             // A cancelled Core ML load can still be running. Let it finish before loading again.
             await previous?.value
             guard !Task.isCancelled else { return }
+            defer {
+                if let self, self.nanoGeneration == generation { self.nanoLoad = nil }
+            }
             do {
                 let loaded = try await loadNano()
-                guard !Task.isCancelled, let self else { return }
+                guard !Task.isCancelled, let self, self.nanoGeneration == generation, self.useNano, !self.shuttingDown else { return }
                 nano = loaded
-                nanoStatus = loaded == nil ? "Cohere Nano · 모델 파일 없음" : "Cohere Nano · 한국어/English 자동 감지"
+                nanoStatus = loaded == nil ? L10n.text("models.nanoMissing") : L10n.text(nanoRecognitionLanguage == .korean ? "models.nanoReadyKorean" : "models.nanoReady")
                 if loaded != nil { PipelineDiagnostics.shared.record("NANO_MODEL_READY") }
             } catch {
-                guard !Task.isCancelled, let self else { return }
-                nanoStatus = "Cohere Nano · 준비 실패"
+                guard !Task.isCancelled, let self, self.nanoGeneration == generation, self.useNano, !self.shuttingDown else { return }
+                nanoStatus = L10n.text("models.nanoFailed")
                 PipelineDiagnostics.shared.record("NANO_MODEL_FAILED")
             }
         }
     }
 
     func refreshInputLevel() {
+        let bands = recording ? speech?.inputBands ?? .zero : .zero
+        if inputBands != bands { inputBands = bands }
         let level = recording ? speech?.inputLevel ?? 0 : 0
         if inputLevel != level { inputLevel = level }
     }
     private func configureKeyActions() {
         keys.onHold = { [weak self] down in
-            guard let self, !self.buttonSession else { return }
+            guard let self, self.onboardingInput != .paused, !self.buttonSession else { return }
             if self.machine.id == nil, self.pronunciation.isActive || self.dictionaryIsKey?() == true { return }
             if down { self.begin() } else { self.release(captureTarget: self.sessionFixture?.pid != 0) }
         }
@@ -226,10 +286,15 @@ import OptionTalkCore
         keys.onInterruption = { [weak self] reason in self?.cancel(reason) }
         keys.onEditorInteraction = { [weak self] in self?.target?.invalidate() }
     }
+    nonisolated static func systemPermissions() -> PermissionState {
+        PermissionState(microphone: AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
+                        accessibility: AXIsProcessTrusted(), inputMonitoring: CGPreflightListenEventAccess())
+    }
+
     func refreshPermissions() {
-        let mic = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
-        let ax = AXIsProcessTrusted()
-        let input = CGPreflightListenEventAccess()
+        let live = Self.systemPermissions()
+        let old = permissions
+        let (mic, ax, input) = (live.microphone, live.accessibility, live.inputMonitoring)
         if microphone != mic || accessibility != ax || inputMonitoring != input {
             PipelineDiagnostics.shared.record("PERMISSIONS", fields: ["microphone": String(mic), "ax": String(ax), "input": String(input)])
         }
@@ -239,6 +304,7 @@ import OptionTalkCore
             inputMonitoring = input
             if input { _ = keys.start() }
         }
+        if old != live { didChangePermissions?(live) }
     }
     func requestMicrophone() {
         AVCaptureDevice.requestAccess(for: .audio) { [weak self] _ in Task { @MainActor in self?.refreshPermissions() } }
@@ -250,49 +316,91 @@ import OptionTalkCore
     func requestInput() { _ = CGRequestListenEventAccess(); openPrivacy("Privacy_ListenEvent") }
     func openPrivacy(_ pane: String) { if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") { NSWorkspace.shared.open(url) } }
     func reconnect() {
-        cancel("키 감시 다시 연결로 취소했습니다.")
+        cancel(L10n.text("keys.reconnectCanceled"))
         refreshPermissions(); keys.stop()
         let connected = keys.start()
-        let missing = permissions.missing(accessibilityLabel: accessibilityLabel)
-        status = !missing.isEmpty ? "필요한 권한: \(missing.joined(separator: " · "))" : connected ? "권한·키 감시 준비 완료 · \(shortcut.label)을 누르세요" : "키 감시 연결 실패 · 앱을 다시 실행해 주세요."
+        let missing = permissions.missing(accessibilityLabel: accessibilityLabel,
+                                          microphoneLabel: L10n.text("permissions.microphone"),
+                                          inputMonitoringLabel: L10n.text("permissions.inputMonitoring"))
+        status = !missing.isEmpty ? L10n.text("permissions.missing", missing.joined(separator: " · ")) : connected ? L10n.text("permissions.ready", shortcut.localizedLabel) : L10n.text("keys.restart")
         error = !missing.isEmpty || !connected
     }
     func checkModel(download: Bool) async {
-        guard !preparingModel, !busy else { return }
-        preparingModel = true; defer { preparingModel = false }
+        guard !shuttingDown, !onboardingVisible, !preparingModel, !busy else { return }
+        let generation = appleGeneration
+        preparingModel = true
+        defer {
+            preparingModel = false
+            if let pending = pendingPress, pending.generation == generation {
+                pendingPress = nil
+                if !shuttingDown, pending.generation == appleGeneration,
+                   pending.fromButton ? buttonHeld : keys.held {
+                    if modelReady { begin(fromButton: pending.fromButton) }
+                    else { status = modelStatus; error = true }
+                }
+            }
+        }
         let requested = locale
         var retryLatest = false
-        defer { if retryLatest { Task { await checkModel(download: false) } } }
+        defer { if !shuttingDown && (retryLatest || generation != appleGeneration) { Task { await checkModel(download: false) } } }
         do {
-            let chosen = try await LocalModule.select(requested)
-            let state = await AssetInventory.status(forModules: [chosen.module])
-            guard requested == locale else { retryLatest = true; return }
-            switch state {
-            case .unsupported: throw TalkError("이 언어·기기의 온디바이스 모델을 지원하지 않습니다.")
-            case .installed: break
-            default:
-                if !download { modelStatus = "\(chosen.name) · 모델 다운로드 필요"; appleModelReady = false; return }
-                modelStatus = "\(chosen.name) · Apple 모델 다운로드 중…"
-                if let request = try await AssetInventory.assetInstallationRequest(supporting: [chosen.module]) { try await request.downloadAndInstall() }
+            let preload = !useNano
+            modelStatus = L10n.text(download ? "models.downloading" : "models.preload", requested)
+            if preload { PipelineDiagnostics.shared.record("MODEL_PRELOAD_BEGIN", fields: ["locale": requested]) }
+            let prepared = try await loadApple(requested, download, preload) { [weak self] in
+                guard let self else { return false }
+                return !self.shuttingDown && !self.useNano && self.appleGeneration == generation
             }
-            guard requested == locale else { retryLatest = true; return }
-            modelStatus = "\(chosen.name) · 미리 불러오는 중…"
-            PipelineDiagnostics.shared.record("MODEL_PRELOAD_BEGIN", fields: ["locale": requested])
-            let prepared = try await PreparedSpeech.make(module: chosen, preload: true)
-            guard requested == locale else { retryLatest = true; return }
-            preloadedSpeech = prepared
-            appleModelReady = true
-            modelStatus = "\(prepared.name) · 준비 완료"
-            PipelineDiagnostics.shared.record("MODEL_PRELOAD_READY", fields: ["locale": requested])
+            guard !shuttingDown, requested == locale, generation == appleGeneration else { retryLatest = true; return }
+            preloadedSpeech = useNano ? nil : prepared.speech
+            appleModelReady = prepared.available
+            modelStatus = L10n.text(prepared.available ? "models.ready" : "models.downloadNeeded", prepared.name)
+            if preloadedSpeech != nil { PipelineDiagnostics.shared.record("MODEL_PRELOAD_READY", fields: ["locale": requested]) }
         } catch {
-            guard requested == locale else { retryLatest = true; return }
+            guard !shuttingDown, requested == locale, generation == appleGeneration else { retryLatest = true; return }
             preloadedSpeech = nil
             appleModelReady = false
-            modelStatus = "모델 준비 실패 · \(error.localizedDescription)"
+            modelStatus = L10n.text("models.failed", error.localizedDescription)
             PipelineDiagnostics.shared.record("MODEL_PRELOAD_FAILED", fields: ["locale": requested])
         }
     }
+
+    func setOnboardingInput(_ input: OnboardingInput) {
+        guard input != onboardingInput else { return }
+        let wasVisible = onboardingVisible
+        onboardingInput = input
+        cancel()
+        if !wasVisible {
+            pronunciation.cancel()
+            buttonHeld = false
+            recordingCue(nil)
+        }
+        if input == .closed {
+            resetPractice()
+            practiceSpeech = nil
+            updateNanoAvailability()
+            Task { await checkModel(download: false) }
+        }
+    }
+
+    func setPracticeSpeech(_ prepared: PreparedSpeech?) { practiceSpeech = prepared }
+
+    func resetPractice() {
+        if practiceSession { cancel() }
+        practiceResult = nil
+        status = L10n.text("dictation.holdShortcut", shortcut.localizedLabel)
+        error = false
+    }
+
+    func saveFirstRunLanguage(_ language: OnboardingLanguage) {
+        preferences.set(language.rawValue, forKey: "locale")
+        preferences.set(false, forKey: "useNano")
+        locale = language.rawValue
+        useNano = false
+    }
+
     func holdButton(_ down: Bool) {
+        guard !onboardingVisible else { return }
         guard down != buttonHeld else { return }
         buttonHeld = down
         PipelineDiagnostics.shared.record(down ? "BUTTON_DOWN" : "BUTTON_UP")
@@ -301,50 +409,81 @@ import OptionTalkCore
                 if down {
                     let captured = try InsertionTarget()
                     guard captured.pid == ProcessInfo.processInfo.processIdentifier,
-                          AX.get(captured.element, kAXIdentifierAttribute) as? String == "OptionTalkDedicatedTestField" else { captured.stopObserving(); throw TalkError("전용 필드가 아니므로 버튼 검사를 중단했습니다.") }
+                          AX.get(captured.element, kAXIdentifierAttribute) as? String == "OptionTalkDedicatedTestField" else { captured.stopObserving(); throw TalkError(L10n.text("testField.notDedicated")) }
                     diagnosticButtonTarget = captured
-                    status = "버튼 누름 수신 · 전용 입력 커서 유지 확인 (녹음 없음)"
+                    status = L10n.text("testField.buttonDown")
                 } else {
-                    guard let captured = diagnosticButtonTarget, captured.validate() else { throw TalkError("버튼 해제 시 전용 커서가 바뀌었습니다.") }
+                    guard let captured = diagnosticButtonTarget, captured.validate() else { throw TalkError(L10n.text("testField.buttonMoved")) }
                     captured.stopObserving(); diagnosticButtonTarget = nil
-                    status = "누름·해제 버튼 및 대상 유지 검사 통과 · 녹음 없음"
+                    status = L10n.text("testField.buttonPassed")
                     PipelineDiagnostics.shared.record("BUTTON_TARGET_CHECK_PASS")
                 }
                 error = false
             } catch { diagnosticButtonTarget?.stopObserving(); diagnosticButtonTarget = nil; status = error.localizedDescription; self.error = true; PipelineDiagnostics.shared.record("BUTTON_TARGET_CHECK_FAILED") }
             return
         }
+        if !down { pendingPress = nil }
         if down { begin(fromButton: true) } else if buttonSession { release() }
     }
     private func begin(fromButton: Bool = false) {
-        guard !pronunciation.isActive, dictionaryIsKey?() != true else { return }
+        guard !shuttingDown, !pronunciation.isActive, dictionaryIsKey?() != true else { return }
+        let practiceLanguage: OnboardingLanguage?
+        switch onboardingInput {
+        case .paused: return
+        case .practice(let language):
+            guard !fromButton, !busy else { return }
+            practiceLanguage = language
+        case .closed: practiceLanguage = nil
+        }
         PipelineDiagnostics.shared.record("SESSION_BEGIN", fields: ["trigger": fromButton ? "button" : "global", "side": shortcut.rawValue])
-        trace("\(shortcut.label) 누름")
-        guard !busy else { trace("기존 세션 처리 중 · 반복 누름 무시"); PipelineDiagnostics.shared.record("BLOCKED_BUSY"); return }
-        guard !preparingModel || activeNano != nil else { status = "언어 모델 준비 중입니다. 완료 후 다시 눌러 주세요."; error = true; trace(status); PipelineDiagnostics.shared.record("BLOCKED_MODEL_LOADING"); return }
+        trace(L10n.text("keys.pressed", shortcut.localizedLabel))
+        if case .processing = machine.phase {
+            pendingPress = (fromButton, appleGeneration)
+            PipelineDiagnostics.shared.record("PENDING_FINALIZATION_PRESS")
+            return
+        }
+        guard !busy else { trace(L10n.text("dictation.ignoredRepeat")); PipelineDiagnostics.shared.record("BLOCKED_BUSY"); return }
+        guard practiceLanguage != nil || !preparingModel || activeNano != nil || appleModelReady else { pendingPress = (fromButton, appleGeneration); status = L10n.text("models.stillLoading"); error = true; trace(status); PipelineDiagnostics.shared.record("BLOCKED_MODEL_LOADING"); return }
         let speech: DictationSpeech
         if let sessionFixture {
             speech = sessionFixture.makeSpeech()
         } else {
             refreshPermissions()
-            guard microphone && (fromButton || inputMonitoring) else {
-                let missing = [(!microphone, "마이크"), (!fromButton && !inputMonitoring, "입력 모니터링")].compactMap { $0.0 ? $0.1 : nil }
-                status = "필요한 권한: \(missing.joined(separator: " · "))"; error = true; expanded = true; trace(status); PipelineDiagnostics.shared.record("BLOCKED_PERMISSION"); return
+            if practiceLanguage != nil {
+                guard permissions.ready else {
+                    status = L10n.text("dictation.permissionsChanged"); error = true
+                    return
+                }
+                speech = SpeechSession()
+            } else {
+                guard microphone && (fromButton || inputMonitoring) else {
+                    let missing = [(!microphone, L10n.text("permissions.microphone")), (!fromButton && !inputMonitoring, L10n.text("permissions.inputMonitoring"))].compactMap { $0.0 ? $0.1 : nil }
+                    status = L10n.text("permissions.missing", missing.joined(separator: " · ")); error = true; trace(status); PipelineDiagnostics.shared.record("BLOCKED_PERMISSION")
+                    openSettings?(.permissions)
+                    return
+                }
+                guard modelReady else {
+                    status = L10n.text("models.prepareInSettings"); error = true; trace(status)
+                    openSettings?(.models)
+                    return
+                }
+                speech = makeDictationSpeech()
             }
-            guard modelReady else { status = "설정에서 언어 모델을 준비해 주세요."; error = true; expanded = true; trace(status); return }
-            speech = makeDictationSpeech()
         }
+        practiceSession = practiceLanguage != nil
         guard let id = machine.begin() else { return }
         buttonSession = fromButton
-        preview = ""; finalTranscript = nil; error = false; status = "마이크 준비 중…"
+        if practiceSession { practiceResult = nil } else { finalTranscript = nil }
+        preview = ""; error = false; status = L10n.text("dictation.preparingMic")
         self.speech = speech
-        timeout = Task { try? await Task.sleep(nanoseconds: 15_000_000_000); if !Task.isCancelled, self.machine.id == id { self.cancel("마이크 준비 시간이 초과됐습니다. 오디오 장치·모델을 확인해 주세요.") } }
+        timeout = Task { try? await Task.sleep(nanoseconds: 15_000_000_000); if !Task.isCancelled, self.machine.id == id { self.cancel(L10n.text("dictation.preparationTimeout")) } }
         work = Task { [self] in
             do {
                 guard machine.id == id, !Task.isCancelled else { speech.cancel(); return }
-                let preloaded = preloadedSpeech
-                if speech is SpeechSession { preloadedSpeech = nil }
-                try await speech.start(locale: locale, preloaded: preloaded, onFailure: { [weak self] message in
+                let preloaded = practiceLanguage == nil ? preloadedSpeech : practiceSpeech
+                if practiceLanguage != nil { practiceSpeech = nil }
+                else if speech is SpeechSession { preloadedSpeech = nil }
+                try await speech.start(locale: practiceLanguage?.rawValue ?? locale, preloaded: preloaded, onFailure: { [weak self] message in
                     guard self?.machine.id == id else { return }; self?.fail(message, id: id)
                 }) { [weak self] partial in
                     guard let self, machine.phase == .recording(id) || machine.phase == .preparing(id) else { return }
@@ -352,34 +491,42 @@ import OptionTalkCore
                 }
                 switch machine.completePreparation(id, keyHeld: buttonSession ? buttonHeld : keys.held) {
                 case .stale: speech.cancel(); return // A previous cancellation owns its displayed reason.
-                case .keyReleased: fail("마이크 준비 중 \(shortcut.label)이 해제됐습니다. 다시 길게 눌러 주세요.", id: id); return
+                case .keyReleased: fail(L10n.text("dictation.keyReleasedPreparing", shortcut.localizedLabel), id: id); return
                 case .ready: break
                 }
-                timeout?.cancel(); trace("마이크 시작 완료 · 녹음 중")
+                timeout?.cancel(); trace(L10n.text("dictation.micStarted"))
                 PipelineDiagnostics.shared.record("SESSION_RECORDING")
-                status = "듣고 있어요 · 놓는 시점의 커서에 입력 · Esc 취소"
+                status = L10n.text(practiceLanguage == nil ? "dictation.listening" : "onboarding.practice.listening")
                 if sessionFixture == nil { startMeter() }
-                timeout = Task { try? await Task.sleep(nanoseconds: 120_000_000_000); if !Task.isCancelled, self.machine.id == id { self.cancel("2분 제한으로 취소했습니다.") } }
+                timeout = Task { try? await Task.sleep(nanoseconds: 120_000_000_000); if !Task.isCancelled, self.machine.id == id { self.cancel(L10n.text("dictation.recordingLimit")) } }
             } catch { if machine.id == id { fail(error.localizedDescription, id: id) } }
         }
     }
     private func release(captureTarget: Bool = true) {
+        pendingPress = nil
         PipelineDiagnostics.shared.record("SESSION_RELEASE")
-        trace("\(shortcut.label) 해제")
+        trace(L10n.text("keys.released", shortcut.localizedLabel))
         let wasPreparing: Bool
         if case .preparing = machine.phase { wasPreparing = true } else { wasPreparing = false }
         if wasPreparing {
             PipelineDiagnostics.shared.record("RELEASE_BEFORE_AUDIO_READY")
-            cancelResources()
             _ = machine.release()
-            status = "마이크 준비 중 놓아 취소했습니다. ‘듣고 있어요’까지 길게 눌러 주세요."; error = true; trace(status)
+            cancelResources()
+            status = L10n.text("dictation.releasedEarly"); error = true; trace(status)
             return
         }
         guard recording, let speech else { return }
         speech.endInput()
         guard let id = machine.release() else { return }
+        if practiceSession {
+            finishPractice(speech, id: id)
+            return
+        }
+        let releasedBundleID = sessionFixture == nil ? NSWorkspace.shared.frontmostApplication?.bundleIdentifier : "local.blaaa.fixture"
+        let clipboard = sessionFixture == nil ? NSPasteboard.general : sessionFixture?.clipboard
+        let clipboardChange = clipboard?.changeCount
         // The trigger release chooses the only candidate destination, before speech finalization suspends.
-        var captureFailure: String?
+        var captureFailure: Error?
         if captureTarget {
             do {
                 if let capture = sessionFixture?.captureTarget {
@@ -389,46 +536,130 @@ import OptionTalkCore
                 }
                 PipelineDiagnostics.shared.record("RELEASE_TARGET_CAPTURED")
             } catch {
-                captureFailure = error.localizedDescription
+                captureFailure = error
                 PipelineDiagnostics.shared.record("RELEASE_TARGET_CAPTURE_FAILED")
             }
         } else {
-            captureFailure = "키를 놓은 시점의 입력 대상을 확인하지 못했습니다."
+            captureFailure = TalkError(L10n.text("dictation.releaseTarget"))
         }
-        stopMeter(); preview = ""; status = "최종 문장 정리 중…"; timeout?.cancel()
-        timeout = Task { try? await Task.sleep(nanoseconds: 15_000_000_000); if !Task.isCancelled, self.machine.id == id { self.cancel("처리 시간이 초과되어 취소했습니다.") } }
+        let request = InsertionRequest(bundleID: target?.targetBundleID ?? releasedBundleID)
+        request.captured(target != nil)
+        let isCurrent = { [weak self] in self?.machine.id == id && !Task.isCancelled }
+        let allowsRecovery = sessionFixture?.allowsClipboardRecovery ?? AX.allowsDictationClipboardRecovery
+        let recovery: ClipboardPaste.Recovery?
+        if let clipboard, let clipboardChange {
+            let safeAtRelease = !(captureFailure is ProtectedInsertion) && allowsRecovery()
+            recovery = .init(board: clipboard, fallback: .init(changeAtRelease: clipboardChange) {
+                safeAtRelease && isCurrent() && allowsRecovery()
+            }, request: request)
+        } else {
+            recovery = nil
+        }
+        beginFinalization(id)
         work = Task {
             do {
                 let final = try await speech.finish()
-                guard machine.id == id else { return }
-                guard !final.isEmpty else { fail("인식된 음성이 없습니다.", id: id); return }
-                let transcript = publishFinalTranscript(final)
-                guard let target else {
-                    fail("\(captureFailure ?? "입력 대상을 확인하지 못했습니다.") 패널에서 텍스트를 복사해 주세요.", id: id)
+                guard isCurrent() else { return }
+                guard !final.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    fail(L10n.text("dictation.noSpeech"), id: id)
                     return
                 }
-                self.target = nil
-                defer { target.stopObserving() }
-                timeout?.cancel()
-                let result = try await target.insert(transcript.corrected, allowPaste: sessionFixture?.allowPaste ?? allowPaste, forceSelectedTextForFixture: false)
-                PipelineDiagnostics.shared.record("INSERT_REQUEST_COMPLETED")
-                guard machine.id == id else { return }
-                _ = machine.finish(id); cancelResources(); status = result; error = false
+                let transcript = publishFinalTranscript(final)
+                transcriptRequest = request
+                guard isCurrent() else { return }
+                guard !transcript.corrected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    fail(L10n.text("dictation.noSpeech"), id: id)
+                    return
+                }
+                var result: DictationDelivery
+                if let target {
+                    self.target = nil
+                    defer { target.stopObserving() }
+                    timeout?.cancel()
+                    result = await target.insert(transcript.corrected, allowPaste: sessionFixture?.allowPaste ?? allowPaste,
+                                                 recovery: recovery, forceSelectedTextForFixture: false)
+                    PipelineDiagnostics.shared.record("INSERT_REQUEST_COMPLETED")
+                } else if captureFailure is ProtectedInsertion {
+                    result = .protected
+                } else {
+                    result = .notDelivered(captureFailure?.localizedDescription ?? L10n.text("dictation.noTarget"))
+                }
+                guard isCurrent() else { request.ended(.stale); return }
+                switch result {
+                case .inserted: request.ended(.verified)
+                case .unconfirmed: request.ended(.unconfirmed)
+                case .notDelivered, .fallbackCopied: request.ended(.notDelivered)
+                case .protected: request.ended(.protected)
+                }
+                let copyOutcome: ClipboardPaste.CopyOutcome?
+                switch result {
+                case .notDelivered, .unconfirmed:
+                    copyOutcome = recovery?.copyResult(transcript.corrected) ?? .skipped
+                default: copyOutcome = nil
+                }
+                if recovery == nil, let copyOutcome { request.recovery(copyOutcome) }
+                if case .fallbackCopied = result, copyOutcome == nil { request.recovery(.ready) }
+                clipboardRestoreAvailable = ClipboardPaste.hasPendingRestore
+                if case .notDelivered = result, copyOutcome == .ready { result = .fallbackCopied }
+                let message: String
+                switch result {
+                case .inserted(let details):
+                    message = clipboardRestoreAvailable ? L10n.text("recovery.restoreFailed") : details
+                case .unconfirmed:
+                    message = L10n.text(copyOutcome == .ready ? "recovery.unconfirmedReady" :
+                        copyOutcome == .restoreFailed ? "recovery.restoreFailed" :
+                        copyOutcome == .failed ? "recovery.failed" : "recovery.skipped")
+                case .fallbackCopied:
+                    PipelineDiagnostics.shared.record("FINAL_COPIED_TO_CLIPBOARD")
+                    message = Self.clipboardRecoveryStatus
+                case .notDelivered(let failure):
+                    let copyMessage = L10n.text(copyOutcome == .restoreFailed ? "recovery.restoreFailed" : copyOutcome == .failed ? "recovery.failed" : "recovery.skipped")
+                    fail(failure + " " + copyMessage, id: id)
+                    return
+                case .protected:
+                    fail(ProtectedInsertion().localizedDescription, id: id)
+                    return
+                }
+                _ = machine.finish(id); cancelResources(); status = message; error = clipboardRestoreAvailable || (copyOutcome != nil && copyOutcome != .ready)
+                if case .fallbackCopied = result { clipboardRecovered.send() }
+                else if copyOutcome == .ready { clipboardRecovered.send() }
+            } catch { if machine.id == id { fail(error.localizedDescription, id: id) } }
+        }
+    }
+    private func beginFinalization(_ id: UUID) {
+        stopMeter(); preview = ""; status = L10n.text("dictation.finalizing"); timeout?.cancel()
+        timeout = Task { try? await Task.sleep(nanoseconds: 15_000_000_000); if !Task.isCancelled, self.machine.id == id { self.cancel(L10n.text("dictation.processingTimeout")) } }
+    }
+
+    private func finishPractice(_ speech: DictationSpeech, id: UUID) {
+        beginFinalization(id)
+        work = Task {
+            guard !Task.isCancelled, machine.id == id else { return }
+            do {
+                let result = try await speech.finish().trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !Task.isCancelled, machine.id == id else { return }
+                guard !result.isEmpty else { fail(L10n.text("dictation.noSpeech"), id: id); return }
+                practiceResult = result
+                _ = machine.finish(id)
+                cancelResources()
+                status = L10n.text("onboarding.result")
+                error = false
             } catch { if machine.id == id { fail(error.localizedDescription, id: id) } }
         }
     }
     private func fail(_ message: String, id: UUID) {
         guard machine.id == id else { return }
         PipelineDiagnostics.shared.record("SESSION_FAILED")
-        cancelResources()
         status = message; error = true; trace(message)
         _ = machine.finish(id)
+        cancelResources()
     }
-    func cancel(_ reason: String = "취소했습니다.") {
+    func cancel(_ reason: String = L10n.text("dictation.canceled")) {
+        pendingPress = nil
         guard machine.id != nil else { return }
         PipelineDiagnostics.shared.record("SESSION_CANCELLED")
-        finalTranscript = nil
-        cancelResources(); machine.cancel(); status = reason; error = true; trace(reason)
+        if practiceSession { practiceResult = nil } else { finalTranscript = nil }
+        machine.cancel(); cancelResources(); status = reason; error = true; trace(reason)
     }
     func armSessionFixture() {
         precondition(sessionFixture != nil)
@@ -441,11 +672,12 @@ import OptionTalkCore
     }
 
     func startPronunciation() {
+        guard !onboardingVisible else { return }
         pronunciation.start(locale: locale) {
-            guard !busy else { throw TalkError("받아쓰기가 끝난 뒤 발음을 녹음해 주세요.") }
-            guard let activeNano else { throw TalkError("발음을 녹음하려면 설정에서 Cohere Nano를 켜고 모델을 준비해 주세요.") }
+            guard !busy else { throw TalkError(L10n.text("dictionary.waitForDictation")) }
+            guard let activeNano else { throw TalkError(L10n.text("dictionary.nanoRequired")) }
             recordingCue(nil)
-            return NanoSpeechSession(runtime: activeNano, previewsEnabled: false)
+            return NanoSpeechSession(runtime: activeNano, previewsEnabled: false, recognitionLanguage: nanoRecognitionLanguage)
         }
     }
     private func startMeter() {
@@ -459,12 +691,26 @@ import OptionTalkCore
     private func stopMeter() {
         meterTimer?.invalidate(); meterTimer = nil
         if inputLevel != 0 { inputLevel = 0 }
+        inputBands = .zero
     }
     private func cancelResources() {
         work?.cancel(); work = nil; timeout?.cancel(); timeout = nil
         speech?.cancel(); speech = nil; target?.stopObserving(); target = nil
         stopMeter(); preview = ""
         buttonSession = false
+        let wasPractice = practiceSession
+        practiceSession = false
+        guard !wasPractice, !onboardingVisible else { return }
+        Task {
+            guard !shuttingDown else { return }
+            // A usable runtime can serve a held re-press before an optional refresh.
+            if let pending = pendingPress, !busy, !preparingModel, modelReady,
+               pending.generation == appleGeneration {
+                pendingPress = nil
+                if pending.fromButton ? buttonHeld : keys.held { begin(fromButton: pending.fromButton) }
+            }
+            if !useNano, preloadedSpeech == nil { await checkModel(download: false) }
+        }
     }
     func runAudioFixture(_ url: URL) async {
         guard !busy else { return }
@@ -480,7 +726,7 @@ import OptionTalkCore
                 defer { limit.cancel() }
                 do {
                     let result = try await session.runFixture(locale: fixtureLocale, preloaded: initial, url: url, firstInputDelay: index == 1 ? .milliseconds(250) : .zero)
-                    guard !result.isEmpty, result.contains("안녕") || result.contains("테스트") else { throw TalkError("기준 문구가 인식되지 않았습니다.") }
+                    guard !result.isEmpty, result.contains("안녕") || result.contains("테스트") else { throw TalkError(L10n.text("fixture.phraseMissing")) }
                     PipelineDiagnostics.shared.record("FIXTURE_PASS", fields: ["session": String(index), "characters": String(result.count), "preloaded": String(initial != nil)])
                 } catch { session.cancel(); throw error }
             }
@@ -489,11 +735,37 @@ import OptionTalkCore
                 defer { emptySession.cancel() }
                 try await emptySession.checkEmptyInput(locale: fixtureLocale, quickRelease: quickRelease)
             }
-            status = "실제 음성 파일 경로 2회 통과 · 마이크 사용 없음"; error = false
-        } catch { status = "음성 파일 검사 실패: \(error.localizedDescription)"; self.error = true; PipelineDiagnostics.shared.record("FIXTURE_FAILED") }
+            status = L10n.text("fixture.speechPassed"); error = false
+        } catch { status = L10n.text("fixture.speechFailed", error.localizedDescription); self.error = true; PipelineDiagnostics.shared.record("FIXTURE_FAILED") }
         trace(status)
     }
+    @Published private(set) var clipboardRestoreAvailable = false
+    private var transcriptRequest: InsertionRequest?
+    func copyFinalTranscript() {
+        guard !busy, let finalTranscript else { return }
+        let board = sessionFixture?.clipboard ?? NSPasteboard.general
+        let permitsCopy = sessionFixture?.allowsClipboardRecovery ?? { !IsSecureEventInputEnabled() }
+        let result = ClipboardPaste.copyResult(finalTranscript.corrected, on: board,
+            fallback: .init(changeAtRelease: board.changeCount) { [weak self] in
+                self?.busy == false && self?.finalTranscript?.id == finalTranscript.id && permitsCopy()
+            })
+        transcriptRequest?.recovery(result)
+        status = L10n.text(result == .ready ? "recovery.explicitReady" : result == .restoreFailed ? "recovery.restoreFailed" : result == .failed ? "recovery.failed" : "recovery.skipped")
+        error = result != .ready
+        clipboardRestoreAvailable = ClipboardPaste.hasPendingRestore
+    }
+    func restoreClipboard() {
+        let result = ClipboardPaste.restorePending()
+        status = L10n.text(result == .ready ? "recovery.restored" : result == .skipped ? "recovery.skipped" : "recovery.restoreFailed")
+        error = result != .ready
+        clipboardRestoreAvailable = ClipboardPaste.hasPendingRestore
+    }
+
     func shutdown() {
+        shuttingDown = true
+        appleGeneration += 1
+        nanoGeneration += 1
+        preloadedSpeech = nil
         pronunciation.cancel()
         nanoLoad?.cancel()
         nano = nil

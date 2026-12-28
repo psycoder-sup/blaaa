@@ -18,8 +18,15 @@ class BuildScriptSafetyTests(unittest.TestCase):
             (self.root / folder).mkdir(parents=True)
         shutil.copyfile(ROOT / "scripts/build.sh", self.root / "scripts/build.sh")
         (self.root / "Resources/Info.plist").write_text("test plist")
+        (self.root / "Package.resolved").write_text("test lockfile")
+        embedder = self.root / "scripts/sparkle-bundle.sh"
+        embedder.write_text('#!/bin/sh\nmkdir -p "$2/Contents/Frameworks/Sparkle.framework"\n')
+        embedder.chmod(0o755)
         self.icon = self.root / "Resources/Blaaa.icns"
         self.icon.write_bytes(b"test icon")
+        for language in ("en", "ko"):
+            name = f"{language}.lproj"
+            shutil.copytree(ROOT / "Resources" / name, self.root / "Resources" / name)
         (self.root / "build/swift/release/OptionTalk").write_text("new executable")
         self.old = self.root / "build/OptionTalk.app/Contents/MacOS/OptionTalk"
         self.old.write_text("existing granted app")
@@ -56,6 +63,11 @@ class BuildScriptSafetyTests(unittest.TestCase):
         self.assertEqual(built.returncode, 0, built.stderr)
         bundle = self.root / "build/Blaaa.app"
         self.assertEqual((bundle / "Contents/MacOS/OptionTalk").read_text(), "new executable")
+        self.assertTrue((bundle / "Contents/Frameworks/Sparkle.framework").is_dir())
+        for locale in ("en", "ko"):
+            source = self.root / f"Resources/{locale}.lproj/Updates.strings"
+            packaged = bundle / f"Contents/Resources/{locale}.lproj/Updates.strings"
+            self.assertEqual(packaged.read_bytes(), source.read_bytes())
         resolved = self.run_build("--app-path")
         self.assertEqual(resolved.returncode, 0, resolved.stderr)
         self.assertEqual(resolved.stdout.strip(), str(bundle))
@@ -100,6 +112,26 @@ class BuildScriptSafetyTests(unittest.TestCase):
         updated = self.run_build()
         self.assertEqual(updated.returncode, 0, updated.stderr)
         self.assertEqual(bundled_icon.read_bytes(), self.icon.read_bytes())
+
+
+    def test_localizations_are_packaged_and_invalidate_bundle_fingerprint(self):
+        first = self.run_build()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        for language in ("en", "ko"):
+            for filename in ("Localizable.strings", "InfoPlist.strings"):
+                relative = Path("Resources") / f"{language}.lproj" / filename
+                bundled = self.old.parents[1] / relative
+                self.assertEqual(bundled.read_bytes(), (self.root / relative).read_bytes())
+
+        updated_strings = self.root / "Resources/en.lproj/Localizable.strings"
+        before = updated_strings.read_bytes()
+        updated_strings.write_text('"menu.settings" = "Updated Settings";\n')
+        bundled = self.old.parents[1] / "Resources/en.lproj/Localizable.strings"
+        self.assertNotEqual(self.run_build(PROCESS_STATUS="0").returncode, 0)
+        self.assertEqual(bundled.read_bytes(), before)
+        updated = self.run_build()
+        self.assertEqual(updated.returncode, 0, updated.stderr)
+        self.assertEqual(bundled.read_bytes(), updated_strings.read_bytes())
 
 
 if __name__ == "__main__":

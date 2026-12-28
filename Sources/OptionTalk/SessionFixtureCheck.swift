@@ -5,6 +5,8 @@ struct SessionFixtureConfiguration {
     let allowPaste: Bool
     let makeSpeech: @MainActor () -> DictationSpeech
     var captureTarget: (@MainActor () throws -> DictationInsertionTarget)? = nil
+    var clipboard: (any InsertionPasteboard)? = nil
+    var allowsClipboardRecovery: (@MainActor () -> Bool)? = nil
 }
 
 @MainActor private final class FixtureSpeech: DictationSpeech {

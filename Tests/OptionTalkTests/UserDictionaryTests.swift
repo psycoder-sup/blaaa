@@ -49,7 +49,7 @@ final class DictionaryExperienceTests: XCTestCase {
         guard case .failure = capture.state else { return XCTFail("Expected permission error") }
 
         for (result, expected) in [(Result<String, TalkError>.success("데모킷"), PronunciationCapture.State.proposal("데모킷")),
-                                   (.success(""), .failure("인식된 발음이 없습니다. 다시 말해 주세요.")),
+                                   (.success(""), .failure(L10n.text("dictionary.error.noPronunciation"))),
                                    (.failure(TalkError("fixture error")), .failure("fixture error"))] {
             let speech = DictionaryFixtureSpeech()
             speech.result = result
@@ -75,7 +75,9 @@ final class DictionaryExperienceTests: XCTestCase {
 
     @MainActor func testDictionaryEditorAndRegistrationExcludeOrdinaryCapture() async throws {
         let speech = DictionaryFixtureSpeech()
-        let model = AppModel(sessionFixture: .init(pid: 0, allowPaste: false, makeSpeech: { speech }))
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: "dictionary-fixture.\(UUID())"))
+        let model = AppModel(sessionFixture: .init(pid: 0, allowPaste: false, makeSpeech: { speech }),
+                             preferences: preferences, useNano: false)
         defer { model.shutdown() }
         model.dictionaryIsKey = { true }
         model.holdButton(true)
@@ -91,10 +93,37 @@ final class DictionaryExperienceTests: XCTestCase {
         XCTAssertFalse(model.busy)
         XCTAssertEqual(speech.starts, 0)
 
-        let window = DictionaryWindow(model: model)
-        window.windowWillClose(Notification(name: NSWindow.willCloseNotification))
+        _ = NSApplication.shared
+        let delegate = AppDelegate(model: model, companionStore: LocalizationFixtureCheck.EmptyStore(),
+                                   settingsPresentation: { _ in })
+        delegate.configureDictionaryAccess(in: NSMenu())
+        delegate.showDictionary(.browse)
+        let settings = try XCTUnwrap(delegate.settingsWindow)
+        settings.dictionaryEditor.open(.init())
+        settings.dictionaryEditor.draft?.spelling = "Keep this draft"
+        settings.navigation.open(.init(section: .models))
         XCTAssertEqual(model.pronunciation.state, .idle)
         XCTAssertEqual(registration.cancels, 1)
+        settings.navigation.back()
+        XCTAssertTrue(settings.navigation.showsDictionary)
+        XCTAssertEqual(settings.dictionaryEditor.draft?.spelling, "Keep this draft")
+
+        for hide in [
+            { settings.navigation.query = "model" },
+            { settings.windowWillMiniaturize(Notification(name: NSWindow.willMiniaturizeNotification)) },
+            { settings.windowWillClose(Notification(name: NSWindow.willCloseNotification)) }
+        ] {
+            settings.navigation.query = ""
+            let speech = DictionaryFixtureSpeech()
+            model.pronunciation.start(locale: "ko-KR", makeSpeech: { speech }, permission: { true })
+            try await wait { model.pronunciation.state == .recording }
+            hide()
+            XCTAssertEqual(model.pronunciation.state, .idle)
+            XCTAssertEqual(speech.cancels, 1)
+        }
+        XCTAssertNil(settings.dictionaryEditor.draft)
+        XCTAssertFalse(settings.window.isVisible)
+
         model.holdButton(true)
         try await wait { model.recording }
         model.startPronunciation()
@@ -115,17 +144,23 @@ final class DictionaryExperienceTests: XCTestCase {
             captures += 1
             return candidate
         })
-        let model = AppModel(sessionFixture: config)
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: "dictionary-fixture.\(UUID())"))
+        let model = AppModel(sessionFixture: config, preferences: preferences, useNano: false)
         try model.dictionary.save(.init(spelling: "DemoKit", aliases: ["데모킷"]))
         model.armSessionFixture()
         defer { model.shutdown() }
         model.holdButton(true)
         try await wait { model.recording }
         XCTAssertEqual(model.preview, "원래 미리보기")
+        XCTAssertTrue(model.machine.phase.showsDictationIndicator)
         XCTAssertEqual(captures, 0)
         candidate = releaseTarget
         model.holdButton(false)
         XCTAssertEqual(captures, 1)
+        XCTAssertTrue(model.busy)
+        XCTAssertFalse(model.machine.phase.showsDictationIndicator)
+        XCTAssertNil(model.finalTranscript)
+        XCTAssertTrue(releaseTarget.insertions.isEmpty)
         candidate = previousTarget
         speech.readyToFinish = true
         try await wait { !model.busy }
@@ -138,23 +173,50 @@ final class DictionaryExperienceTests: XCTestCase {
         let range = (transcript.raw as NSString).range(of: "데모킷")
         XCTAssertEqual(RawTranscriptSelection.Coordinator.alias(in: transcript.raw, range: range), "데모킷")
         XCTAssertNil(RawTranscriptSelection.Coordinator.alias(in: transcript.raw, range: NSRange(location: 1, length: 1)))
-        XCTAssertEqual(String(OverlayView.highlighted(transcript).characters), transcript.corrected)
-        XCTAssertTrue(OverlayView.highlighted(transcript).runs.contains { $0.backgroundColor != nil })
+        XCTAssertEqual(String(SettingsView.highlighted(transcript).characters), transcript.corrected)
+        XCTAssertTrue(SettingsView.highlighted(transcript).runs.contains { $0.backgroundColor != nil })
 
         _ = NSApplication.shared
         var presentations: [NSWindow] = []
-        let delegate = AppDelegate(model: model, presentDictionary: { presentations.append($0) })
+        let delegate = AppDelegate(model: model, companionStore: LocalizationFixtureCheck.EmptyStore(),
+                                   settingsPresentation: { presentations.append($0) })
         let menu = NSMenu()
         delegate.configureDictionaryAccess(in: menu)
-        let item = try XCTUnwrap(menu.item(withTitle: "사용자 사전"))
+        let item = try XCTUnwrap(menu.item(withTitle: L10n.text("settings.dictionary")))
+        delegate.showSettings()
+        let settings = try XCTUnwrap(delegate.settingsWindow)
+        XCTAssertEqual(settings.navigation.destination.section, .dictation)
         XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
-        let window = try XCTUnwrap(delegate.dictionaryWindow)
+        XCTAssertTrue(settings.navigation.showsDictionary)
+        XCTAssertFalse(settings.window.isVisible)
+        settings.navigation.back()
+        XCTAssertEqual(settings.navigation.destination.section, .dictation)
         model.openDictionary?(.selectAlias(transcript.id))
-        XCTAssertEqual(presentations, [window.window, window.window])
-        XCTAssertEqual(window.editor.draft?.transcriptID, transcript.id)
-        window.windowWillClose(Notification(name: NSWindow.willCloseNotification))
-        window.navigate(.edit(try XCTUnwrap(transcript.corrections.first?.entryID)))
-        XCTAssertEqual(window.editor.draft?.spelling, "DemoKit")
+        XCTAssertTrue(settings.navigation.showsDictionary)
+        XCTAssertFalse(model.machine.phase.showsDictationIndicator)
+        XCTAssertFalse(settings.navigation.canGoForward)
+        XCTAssertEqual(settings.dictionaryEditor.draft?.transcriptID, transcript.id)
+        settings.dictionaryEditor.draft?.pendingAlias = "데모킷"
+
+        let entryID = try XCTUnwrap(transcript.corrections.first?.entryID)
+        model.openDictionary?(.selectAlias(transcript.id))
+        model.openDictionary?(.edit(entryID))
+        XCTAssertEqual(settings.dictionaryEditor.draft?.pendingAlias, "데모킷")
+        XCTAssertEqual(settings.dictionaryEditor.message, L10n.text("dictionary.pendingEdit"))
+        XCTAssertTrue(presentations.allSatisfy { $0 === settings.window })
+        XCTAssertEqual(presentations.count, 5)
+
+        settings.navigation.back()
+        XCTAssertEqual(settings.navigation.destination.section, .dictation)
+        _ = model.publishFinalTranscript("New fixture transcript")
+        settings.navigation.forward()
+        XCTAssertTrue(settings.navigation.showsDictionary)
+        XCTAssertEqual(settings.dictionaryEditor.draft?.pendingAlias, "")
+        settings.window.close()
+        XCTAssertNil(settings.dictionaryEditor.draft)
+        model.openDictionary?(.edit(entryID))
+        XCTAssertEqual(settings.dictionaryEditor.draft?.spelling, "DemoKit")
+        XCTAssertTrue(presentations.last === settings.window)
         XCTAssertEqual(releaseTarget.insertions.count, 1)
 
         speech.readyToFinish = false
@@ -163,6 +225,10 @@ final class DictionaryExperienceTests: XCTestCase {
         XCTAssertNil(model.finalTranscript)
         model.holdButton(false)
         try await wait { speech.finishes == 2 }
+        XCTAssertFalse(model.machine.phase.showsDictationIndicator)
+        let presentationCount = presentations.count
+        model.openDictionary?(.browse)
+        XCTAssertEqual(presentations.count, presentationCount)
         model.cancel()
         speech.readyToFinish = true
         XCTAssertFalse(model.busy)
@@ -209,9 +275,10 @@ final class DictionaryExperienceTests: XCTestCase {
     func invalidate() {}
     func validate(text: String) -> Bool { true }
     func stopObserving() {}
-    func insert(_ text: String, allowPaste: Bool, forceSelectedTextForFixture: Bool) async throws -> String {
+    func insert(_ text: String, allowPaste: Bool, recovery: ClipboardPaste.Recovery?,
+                forceSelectedTextForFixture: Bool) async -> DictationDelivery {
         XCTAssertFalse(allowPaste)
         insertions.append(text)
-        return "inserted"
+        return .inserted("inserted")
     }
 }

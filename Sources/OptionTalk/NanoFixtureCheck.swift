@@ -19,10 +19,7 @@ import AVFoundation
                 NanoSpeechSession(runtime: runtime, fixture: (file, speed))
             }))
             app.armSessionFixture()
-            let companion = CompanionReceiver(captureCaret: { nil }, allowsInsertion: { false })
-            let panel = pid == 0 ? nil : OverlayPanel(
-                model: app, companionControls: CompanionControls(receiver: companion, toggle: {}, showCode: {})
-            )
+            let panel = pid == 0 ? nil : OverlayPanel(model: app)
             panel?.fitOnScreen()
             defer {
                 panel?.orderOut(nil)

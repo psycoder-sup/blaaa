@@ -2,6 +2,12 @@ import AVFoundation
 import FluidAudio
 import Foundation
 
+enum NanoRecognitionLanguage: String, CaseIterable {
+    case automatic, korean
+    var language: CohereAsrConfig.Language? { self == .korean ? .korean : nil }
+    var title: String { L10n.text(self == .korean ? "models.nanoKorean" : "models.nanoAutomatic") }
+}
+
 /// Predictions wait for the preceding request, including a cancelled Core ML preview.
 actor NanoSpeechRuntime {
     static let sampleRate = 16_000
@@ -32,6 +38,7 @@ actor NanoSpeechRuntime {
     private let pipeline = CoherePipeline()
     private let models: CoherePipeline.LoadedModels
     private var prediction: Task<String, Error>?
+    private var predictionID: UUID?
 
     init(directory: URL) async throws {
         models = try await CoherePipeline.loadModels(
@@ -40,24 +47,29 @@ actor NanoSpeechRuntime {
         )
     }
 
-    func decode(_ samples: [Float], final: Bool) async throws -> String {
+    func decode(_ samples: [Float], final: Bool, recognitionLanguage: NanoRecognitionLanguage = .automatic) async throws -> String {
         try Task.checkCancellation()
         let preceding = prediction
+        let id = UUID()
+        predictionID = id
         let work = Task { [pipeline, models] in
             _ = await preceding?.result
             try Task.checkCancellation()
 
             let result = try await pipeline.transcribeLong(
-                audio: samples, models: models, language: nil, transcriptMode: .verbatim,
+                audio: samples, models: models, language: recognitionLanguage.language, transcriptMode: .verbatim,
                 chunking: .pauseAligned(maxSeconds: 20, searchSeconds: 4), skipSilentWindows: true
             )
             try Task.checkCancellation()
             if final && result.cappedWindows > 0 {
-                throw TalkError("음성 인식 길이 한도를 초과했습니다. 짧게 나누어 말해 주세요.")
+                throw TalkError(L10n.text("nano.tooLong"))
             }
             return result.text.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         prediction = work
+        defer {
+            if predictionID == id { prediction = nil; predictionID = nil }
+        }
         return try await withTaskCancellationHandler {
             try await work.value
         } onCancel: {
@@ -67,7 +79,7 @@ actor NanoSpeechRuntime {
 }
 
 /// The tap supplies a reusable buffer. Convert synchronously and yield owned samples.
-private final class NanoAudioInput: @unchecked Sendable {
+final class NanoAudioInput: @unchecked Sendable {
     let stream: AsyncThrowingStream<[Float], Error>
     private let continuation: AsyncThrowingStream<[Float], Error>.Continuation
     private let lock = NSLock()
@@ -75,15 +87,17 @@ private final class NanoAudioInput: @unchecked Sendable {
     private let converted: AVAudioPCMBuffer
     private var ended = false
     private var meterLevel = 0
+    private let spectrum = SpectrumMeter()
 
     var inputLevel: Int { lock.withLock { meterLevel } }
+    var inputBands: BandSnapshot { spectrum.snapshot }
 
     init(format: AVAudioFormat) throws {
         guard format.sampleRate > 0, format.channelCount > 0,
               let output = AVAudioFormat(standardFormatWithSampleRate: Double(NanoSpeechRuntime.sampleRate), channels: 1),
               let converter = AVAudioConverter(from: format, to: output),
               let converted = AVAudioPCMBuffer(pcmFormat: output, frameCapacity: 4096) else {
-            throw TalkError("오디오 입력 형식을 변환할 수 없습니다.")
+            throw TalkError(L10n.text("nano.noConversion"))
         }
         self.converter = converter
         self.converted = converted
@@ -94,6 +108,7 @@ private final class NanoAudioInput: @unchecked Sendable {
         lock.withLock {
             guard !ended, buffer.frameLength > 0 else { return }
             meterLevel = AudioMeter.level(of: buffer)
+            spectrum.feed(buffer)
             convert(buffer)
         }
     }
@@ -123,7 +138,7 @@ private final class NanoAudioInput: @unchecked Sendable {
             }
             if status == .error {
                 ended = true
-                continuation.finish(throwing: error.map { $0 as Error } ?? TalkError("오디오 변환에 실패했습니다."))
+                continuation.finish(throwing: error.map { $0 as Error } ?? TalkError(L10n.text("nano.conversionFailed")))
                 return
             }
             if let channel = converted.floatChannelData?[0], converted.frameLength > 0 {
@@ -141,6 +156,7 @@ private final class NanoAudioInput: @unchecked Sendable {
     private static let previewWindow = 10 * NanoSpeechRuntime.sampleRate
     private static let captureLimit = 121 * NanoSpeechRuntime.sampleRate
 
+    let recognitionLanguage: NanoRecognitionLanguage
     private let runtime: NanoSpeechRuntime
     private let fixture: (url: URL, speed: Double)?
     private let previewsEnabled: Bool
@@ -156,8 +172,10 @@ private final class NanoAudioInput: @unchecked Sendable {
     private var fixturePlayer: Task<Void, Never>?
 
     var inputLevel: Int { input?.inputLevel ?? 0 }
+    var inputBands: BandSnapshot { input?.inputBands ?? .zero }
 
-    init(runtime: NanoSpeechRuntime, fixture: (url: URL, speed: Double)? = nil, previewsEnabled: Bool = true) {
+    init(runtime: NanoSpeechRuntime, fixture: (url: URL, speed: Double)? = nil, previewsEnabled: Bool = true, recognitionLanguage: NanoRecognitionLanguage = .automatic) {
+        self.recognitionLanguage = recognitionLanguage
         self.runtime = runtime
         self.fixture = fixture
         self.previewsEnabled = previewsEnabled
@@ -205,7 +223,7 @@ private final class NanoAudioInput: @unchecked Sendable {
     private func waitForInput() async throws {
         let deadline = ContinuousClock.now + .seconds(3)
         while samples.isEmpty {
-            guard ContinuousClock.now < deadline else { throw TalkError("마이크에서 오디오가 들어오지 않았습니다.") }
+            guard ContinuousClock.now < deadline else { throw TalkError(L10n.text("nano.noInput")) }
             try await Task.sleep(for: .milliseconds(20))
         }
     }
@@ -218,7 +236,7 @@ private final class NanoAudioInput: @unchecked Sendable {
                 for try await chunk in source.stream {
                     guard let self, !Task.isCancelled else { return }
                     guard samples.count + chunk.count <= Self.captureLimit else {
-                        throw TalkError("2분 제한을 넘어 녹음을 취소했습니다.")
+                        throw TalkError(L10n.text("nano.recordingLimit"))
                     }
                     samples.append(contentsOf: chunk)
                     schedulePreview(update: update, onFailure: onFailure)
@@ -236,10 +254,10 @@ private final class NanoAudioInput: @unchecked Sendable {
         let window = Array(samples.suffix(Self.previewWindow))
         let rolled = window.count < samples.count
         lastPreviewSample = samples.count
-        preview = Task { [weak self, runtime] in
+        preview = Task { [weak self, runtime, recognitionLanguage] in
             defer { self?.preview = nil }
             do {
-                let decoded = try await runtime.decode(window, final: false)
+                let decoded = try await runtime.decode(window, final: false, recognitionLanguage: recognitionLanguage)
                 guard let self, phase == .listening, !Task.isCancelled, !decoded.isEmpty else { return }
                 let value = rolled ? "… " + decoded : decoded
                 if value != lastPreviewText {
@@ -264,7 +282,7 @@ private final class NanoAudioInput: @unchecked Sendable {
         try await reader?.value
         try Task.checkCancellation()
         guard phase == .ended else { throw CancellationError() }
-        return try await runtime.decode(samples, final: true)
+        return try await runtime.decode(samples, final: true, recognitionLanguage: recognitionLanguage)
     }
 
     func cancel() {

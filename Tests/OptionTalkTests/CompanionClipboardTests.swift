@@ -25,7 +25,7 @@ import XCTest
         } catch {}
         result.cancel()
         let wasPosted = try await result.value
-        XCTAssertTrue(wasPosted)
+        XCTAssertEqual(wasPosted, .posted)
         XCTAssertEqual(board.string(forType: .string), "prior copy")
         XCTAssertEqual(board.data(forType: .rtf), Data("{\\rtf1\\ansi prior copy}".utf8))
     }
@@ -40,7 +40,7 @@ import XCTest
             board.clearContents()
             board.setString("new independent copy", forType: .string)
         }
-        XCTAssertTrue(posted)
+        XCTAssertEqual(posted, .posted)
         XCTAssertFalse(ClipboardPaste.copy("dictated", on: board, fallback: fallback))
         XCTAssertEqual(board.string(forType: .string), "new independent copy")
     }
@@ -54,7 +54,7 @@ import XCTest
         let posted = try await ClipboardPaste.run("dictated", on: board, fallback: fallback, canPost: {
             board.string(forType: .string) == "original"
         }, post: { XCTFail("Paste posted after the last guard refused") })
-        XCTAssertFalse(posted)
+        XCTAssertEqual(posted, .copiedWithoutPosting)
         XCTAssertEqual(board.string(forType: .string), "dictated")
     }
 }

@@ -96,7 +96,7 @@ import XCTest
         XCTAssertNil(f.link.markRelease())
         XCTAssertFalse(f.link.send(.final(1, "synthetic")))
         f.link.setForeground(false, enteringBackground: true)
-        try await waitUntil { f.receiver.status == "Ready to pair" }
+        try await waitUntil { f.receiver.status == L10n.text("companion.ready") }
         f.link.setForeground(true, enteringBackground: false)
         XCTAssertEqual(f.discovery.names.last, enrolled.serviceName)
         f.link.reconnect()
@@ -178,7 +178,7 @@ import XCTest
         try await waitUntil { messages.last == .released(fifth, true) }
         f.link.setForeground(false, enteringBackground: true)
         XCTAssertFalse(f.link.send(.final(fifth, "stale")))
-        try await waitUntil { f.receiver.status == "Ready to pair" }
+        try await waitUntil { f.receiver.status == L10n.text("companion.ready") }
         try await pair(f, remember: false)
         XCTAssertFalse(f.link.send(.final(fifth, "stale")))
         XCTAssertEqual(board.string(forType: .string), "independent copy")
@@ -213,7 +213,7 @@ import XCTest
         // Pretend a different Mac advertised the same public label.
         discovery.find(port: try XCTUnwrap(receiver.rememberedPort))
         try await waitUntil { link.status == .unavailable }
-        XCTAssertEqual(receiver.status, "Ready to pair")
+        XCTAssertEqual(receiver.status, L10n.text("companion.ready"))
         XCTAssertTrue(phone.device == expected)
     }
 
@@ -222,14 +222,14 @@ import XCTest
         defer { f.link.disconnect(); f.receiver.stop() }
         try await pair(f)
         f.link.forget()
-        try await waitUntil { f.link.status == .off && f.receiver.status == "Ready to pair" }
+        try await waitUntil { f.link.status == .off && f.receiver.status == L10n.text("companion.ready") }
         XCTAssertNil(f.phone.device)
         XCTAssertNil(f.mac.device)
         XCTAssertNil(f.receiver.rememberedPort)
 
         try await pair(f)
         f.receiver.forgetDevice()
-        try await waitUntil { f.link.status == .off && f.receiver.status == "Ready to pair" }
+        try await waitUntil { f.link.status == .off && f.receiver.status == L10n.text("companion.ready") }
         XCTAssertNil(f.mac.device)
         XCTAssertNil(f.phone.device)
         XCTAssertNil(f.receiver.rememberedPort)
@@ -241,7 +241,7 @@ import XCTest
         try await pair(f)
         let oldID = try XCTUnwrap(f.phone.device?.id)
         f.link.setForeground(false, enteringBackground: true)
-        try await waitUntil { f.receiver.status == "Ready to pair" && f.receiver.rememberedPort != nil }
+        try await waitUntil { f.receiver.status == L10n.text("companion.ready") && f.receiver.rememberedPort != nil }
         let oldPort = try XCTUnwrap(f.receiver.rememberedPort)
 
         f.link.setForeground(true, enteringBackground: false)
@@ -257,7 +257,7 @@ import XCTest
         XCTAssertEqual(f.phone.device?.id, f.mac.device?.id)
 
         f.link.setForeground(false, enteringBackground: true)
-        try await waitUntil { f.receiver.status == "Ready to pair" }
+        try await waitUntil { f.receiver.status == L10n.text("companion.ready") }
         f.receiver.stop()
         f.receiver.forgetDevice()
         XCTAssertNil(f.mac.device)
@@ -274,12 +274,12 @@ import XCTest
         XCTAssertNil(f.phone.device)
 
         f.link.disconnect()
-        try await waitUntil { f.receiver.status == "Ready to pair" }
+        try await waitUntil { f.receiver.status == L10n.text("companion.ready") }
         f.mac.refuseSave = false
         f.phone.refuseSave = true
         f.link.connect(using: f.code, remember: true)
         f.discovery.find(port: try XCTUnwrap(f.receiver.port))
-        try await waitUntil { f.link.status == .off && f.receiver.status == "Ready to pair" }
+        try await waitUntil { f.link.status == .off && f.receiver.status == L10n.text("companion.ready") }
         XCTAssertNil(f.mac.device)
         XCTAssertNil(f.phone.device)
 
@@ -287,7 +287,7 @@ import XCTest
         try await pair(f)
         f.phone.refuseRemoval = true
         f.link.forget()
-        try await waitUntil { f.link.status == .off && f.receiver.status == "Ready to pair" }
+        try await waitUntil { f.link.status == .off && f.receiver.status == L10n.text("companion.ready") }
         XCTAssertNil(f.mac.device)
         XCTAssertNil(f.link.remembered)
         XCTAssertTrue(f.link.storageUnavailable)
@@ -323,7 +323,7 @@ import XCTest
 
     private func pair(_ f: Fixture, remember: Bool = true) async throws {
         if !f.receiver.enabled { try f.receiver.start(code: f.code, advertise: false) }
-        try await waitUntil { f.receiver.port != nil && f.receiver.status == "Ready to pair" }
+        try await waitUntil { f.receiver.port != nil && f.receiver.status == L10n.text("companion.ready") }
         f.link.setForeground(true, enteringBackground: false)
         f.link.connect(using: f.code, remember: remember)
         XCTAssertEqual(f.discovery.names.last, f.code.serviceName)
