@@ -47,15 +47,21 @@ import XCTest
   }
   func testRepressDuringFinalizationWaitsForCompletionAndHonorsReleaseAndCancel() async throws {
     for outcome in ["held", "released", "canceled"] {
+      var loads = 0
+      var refresh: CheckedContinuation<AppleSpeechPreparation, Error>?
       let speech = PendingSpeech()
       speech.holdFinish = true
       let model = AppModel(
         sessionFixture: .init(pid: 0, allowPaste: false, makeSpeech: { speech }),
         preferences: PendingPreferences(), useNano: false, saveNanoPreference: { _ in },
-        loadApple: { _, _, _, _ in .init(name: "ready", available: true, speech: nil) },
+        loadApple: { _, _, _, _ in
+          loads += 1
+          if loads > 1 { return try await withCheckedThrowingContinuation { refresh = $0 } }
+          return .init(name: "ready", available: true, speech: nil)
+        },
         recordingCue: { _ in })
       let panel = ProcessInfo.processInfo.environment["BLAAA_NATIVE_PENDING"] == "1" ? OverlayPanel(model: model, shouldReduceMotion: { true }) : nil
-      defer { model.shutdown(); panel?.orderOut(nil) }
+      defer { model.shutdown(); refresh?.resume(returning: .init(name: "unavailable", available: false, speech: nil)); panel?.orderOut(nil) }
       model.armSessionFixture()
       await model.checkModel(download: false)
       let side = model.keys.side
