@@ -52,6 +52,7 @@ import OptionTalkCore
             guard locale != oldValue else { return }
             preferences.set(locale, forKey: "locale")
             cancel(L10n.text("dictation.changedLanguage"))
+            appleGeneration += 1
             appleModelReady = false
             preloadedSpeech = nil
             modelStatus = L10n.text("models.checking")
@@ -65,6 +66,9 @@ import OptionTalkCore
         didSet {
             guard useNano != oldValue else { return }
             saveNanoPreference(useNano)
+            appleGeneration += 1
+            preloadedSpeech = nil
+            if !useNano { Task { await checkModel(download: false) } }
             updateNanoAvailability()
         }
     }
@@ -73,6 +77,11 @@ import OptionTalkCore
     private let saveNanoPreference: (Bool) -> Void
     private let loadNano: () async throws -> NanoSpeechRuntime?
     private var nanoLoad: Task<Void, Never>?
+    private var nanoGeneration = 0
+    private var appleGeneration = 0
+    private let loadApple: (String, Bool, Bool, () -> Bool) async throws -> AppleSpeechPreparation
+    private var shuttingDown = false
+    var hasPreloadedAppleSpeech: Bool { preloadedSpeech != nil }
     @Published var modelStatus = L10n.text("models.checkingOnDevice")
     @Published private(set) var appleModelReady = false
     private var activeNano: NanoSpeechRuntime? { useNano ? nano : nil }
@@ -110,6 +119,7 @@ import OptionTalkCore
         useNano: Bool? = nil,
         saveNanoPreference: ((Bool) -> Void)? = nil,
         loadNano: @escaping () async throws -> NanoSpeechRuntime? = { try await NanoSpeechRuntime.loadInstalled() },
+        loadApple: @escaping (String, Bool, Bool, () -> Bool) async throws -> AppleSpeechPreparation = { try await AppleSpeechPreparation.load(locale: $0, download: $1, preload: $2, isCurrent: $3) },
         recordingCue: ((RecordingCue?) -> Void)? = nil
     ) {
         self.sessionFixture = sessionFixture
@@ -122,6 +132,7 @@ import OptionTalkCore
         self.useNano = nanoEnabled
         self.saveNanoPreference = saveNanoPreference ?? { preferences.set($0, forKey: "useNano") }
         self.loadNano = loadNano
+        self.loadApple = loadApple
         self.recordingCue = recordingCue ?? (sessionFixture == nil ? RecordingCuePlayer().update : { _ in })
         nanoStatus = nanoEnabled ? L10n.text("models.nanoChecking") : L10n.text("models.nanoOff")
         status = L10n.text("dictation.holdShortcut", shortcut.localizedLabel)
@@ -194,6 +205,10 @@ import OptionTalkCore
     }
 
     func updateNanoAvailability() {
+        guard !shuttingDown else { return }
+        nanoGeneration += 1
+        let generation = nanoGeneration
+        nanoLoad?.cancel()
         guard useNano else {
             nanoLoad?.cancel()
             nano = nil
@@ -206,14 +221,17 @@ import OptionTalkCore
             // A cancelled Core ML load can still be running. Let it finish before loading again.
             await previous?.value
             guard !Task.isCancelled else { return }
+            defer {
+                if let self, self.nanoGeneration == generation { self.nanoLoad = nil }
+            }
             do {
                 let loaded = try await loadNano()
-                guard !Task.isCancelled, let self else { return }
+                guard !Task.isCancelled, let self, self.nanoGeneration == generation, self.useNano, !self.shuttingDown else { return }
                 nano = loaded
                 nanoStatus = loaded == nil ? L10n.text("models.nanoMissing") : L10n.text("models.nanoReady")
                 if loaded != nil { PipelineDiagnostics.shared.record("NANO_MODEL_READY") }
             } catch {
-                guard !Task.isCancelled, let self else { return }
+                guard !Task.isCancelled, let self, self.nanoGeneration == generation, self.useNano, !self.shuttingDown else { return }
                 nanoStatus = L10n.text("models.nanoFailed")
                 PipelineDiagnostics.shared.record("NANO_MODEL_FAILED")
             }
@@ -274,34 +292,27 @@ import OptionTalkCore
         error = !missing.isEmpty || !connected
     }
     func checkModel(download: Bool) async {
-        guard !preparingModel, !busy else { return }
+        guard !shuttingDown, !preparingModel, !busy else { return }
+        let generation = appleGeneration
         preparingModel = true; defer { preparingModel = false }
         let requested = locale
         var retryLatest = false
-        defer { if retryLatest { Task { await checkModel(download: false) } } }
+        defer { if !shuttingDown && (retryLatest || generation != appleGeneration) { Task { await checkModel(download: false) } } }
         do {
-            let chosen = try await LocalModule.select(requested)
-            let state = await AssetInventory.status(forModules: [chosen.module])
-            guard requested == locale else { retryLatest = true; return }
-            switch state {
-            case .unsupported: throw TalkError(L10n.text("models.unsupported"))
-            case .installed: break
-            default:
-                if !download { modelStatus = L10n.text("models.downloadNeeded", chosen.name); appleModelReady = false; return }
-                modelStatus = L10n.text("models.downloading", chosen.name)
-                if let request = try await AssetInventory.assetInstallationRequest(supporting: [chosen.module]) { try await request.downloadAndInstall() }
+            let preload = !useNano
+            modelStatus = L10n.text(download ? "models.downloading" : "models.preload", requested)
+            if preload { PipelineDiagnostics.shared.record("MODEL_PRELOAD_BEGIN", fields: ["locale": requested]) }
+            let prepared = try await loadApple(requested, download, preload) { [weak self] in
+                guard let self else { return false }
+                return !self.shuttingDown && !self.useNano && self.appleGeneration == generation
             }
-            guard requested == locale else { retryLatest = true; return }
-            modelStatus = L10n.text("models.preload", chosen.name)
-            PipelineDiagnostics.shared.record("MODEL_PRELOAD_BEGIN", fields: ["locale": requested])
-            let prepared = try await PreparedSpeech.make(module: chosen, preload: true)
-            guard requested == locale else { retryLatest = true; return }
-            preloadedSpeech = prepared
-            appleModelReady = true
-            modelStatus = L10n.text("models.ready", prepared.name)
-            PipelineDiagnostics.shared.record("MODEL_PRELOAD_READY", fields: ["locale": requested])
+            guard !shuttingDown, requested == locale, generation == appleGeneration else { retryLatest = true; return }
+            preloadedSpeech = useNano ? nil : prepared.speech
+            appleModelReady = prepared.available
+            modelStatus = L10n.text(prepared.available ? "models.ready" : "models.downloadNeeded", prepared.name)
+            if preloadedSpeech != nil { PipelineDiagnostics.shared.record("MODEL_PRELOAD_READY", fields: ["locale": requested]) }
         } catch {
-            guard requested == locale else { retryLatest = true; return }
+            guard !shuttingDown, requested == locale, generation == appleGeneration else { retryLatest = true; return }
             preloadedSpeech = nil
             appleModelReady = false
             modelStatus = L10n.text("models.failed", error.localizedDescription)
@@ -337,7 +348,7 @@ import OptionTalkCore
         PipelineDiagnostics.shared.record("SESSION_BEGIN", fields: ["trigger": fromButton ? "button" : "global", "side": shortcut.rawValue])
         trace(L10n.text("keys.pressed", shortcut.localizedLabel))
         guard !busy else { trace(L10n.text("dictation.ignoredRepeat")); PipelineDiagnostics.shared.record("BLOCKED_BUSY"); return }
-        guard !preparingModel || activeNano != nil else { status = L10n.text("models.stillLoading"); error = true; trace(status); PipelineDiagnostics.shared.record("BLOCKED_MODEL_LOADING"); return }
+        guard !preparingModel || activeNano != nil || appleModelReady else { status = L10n.text("models.stillLoading"); error = true; trace(status); PipelineDiagnostics.shared.record("BLOCKED_MODEL_LOADING"); return }
         let speech: DictationSpeech
         if let sessionFixture {
             speech = sessionFixture.makeSpeech()
@@ -531,6 +542,9 @@ import OptionTalkCore
         speech?.cancel(); speech = nil; target?.stopObserving(); target = nil
         stopMeter(); preview = ""
         buttonSession = false
+        if !shuttingDown, !useNano, preloadedSpeech == nil {
+            Task { await checkModel(download: false) }
+        }
     }
     func runAudioFixture(_ url: URL) async {
         guard !busy else { return }
@@ -560,6 +574,10 @@ import OptionTalkCore
         trace(status)
     }
     func shutdown() {
+        shuttingDown = true
+        appleGeneration += 1
+        nanoGeneration += 1
+        preloadedSpeech = nil
         pronunciation.cancel()
         nanoLoad?.cancel()
         nano = nil

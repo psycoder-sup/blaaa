@@ -70,3 +70,7 @@ FluidAudio의 Cohere Nano 경로에는 별도 Core ML 모델이 필요합니다.
 공개 HTTPS 경로에는 최종 DMG와 최종화 명령의 SHA-256만 올립니다. 비공개 저장소와 GitHub의 소스 아카이브는 계속 비공개로 둡니다. 사이트의 정적 파일 경로나 다운로드 전용 객체 저장소를 쓸 수 있습니다. Cloudflare R2를 사용하면 배포 파일 전용 버킷을 운영용 커스텀 도메인에 연결합니다. Apple Silicon, macOS 27 이상, 파일 크기와 SHA-256을 다운로드 옆에 표시합니다. [Cloudflare R2 공개 버킷](https://developers.cloudflare.com/r2/buckets/public-buckets/)
 
 앱에는 FluidAudio 0.18.7의 Apache 2.0 라이선스가 포함됩니다. 빌드에서 FluidAudio의 선택형 TTS와 Diarizer 기능은 꺼져 있습니다. Apple 음성 모델과 Nano 가중치는 배포 서버에서 미러링하지 않습니다. 공개 배포 전에 앱 코드와 아이콘의 배포 권한을 프로젝트 소유자가 확인합니다. [FluidAudio 라이선스](https://github.com/FluidInference/FluidAudio/blob/a4a2679591e9c9c2fa73c417f60c5cdc1930bdfb/LICENSE)
+
+## Preserved third-party notices
+
+The drag-install image includes the shipped `Resources/ThirdPartyNotices.txt` beside the app and Applications shortcut. This preserves the build 15 notice bytes (SHA-256 `50a2c9a3c9d1ada49a85b7fbbcac0d620db05d0e18343efd7cc69a453a9baba4`) and the app’s FluidAudio license. Model weights are not included.

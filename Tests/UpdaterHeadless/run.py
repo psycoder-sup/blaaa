@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
+import hashlib
 from pathlib import Path
 import plistlib
 import shutil
@@ -129,14 +130,14 @@ def appcast_checks(root, sparkle, identifier, port, key, secret, alternate_key, 
             "-srcfolder", host.parent, "-volname", "Blaaa Release Tool Fixture", artifact)
         return artifact
 
-    def generate(previous, artifact, output, *, signing_key=secret, public_key=key, error=None):
+    def generate(previous, artifact, output, *, signing_key=secret, public_key=key, error=None, extra=()):
         output.parent.mkdir(exist_ok=True)
         before = output.read_bytes() if output.exists() else None
         result = subprocess.run(
             [sys.executable, REPO / "scripts/sparkle-appcast.py",
              "--sparkle-bin", sparkle / "bin", "--test-key-file", signing_key,
              "--test-public-key", public_key, "--previous", previous,
-             "--notes", notes, "--output", output, artifact],
+             "--notes", notes, "--output", output, *extra, artifact],
             timeout=90, capture_output=True, text=True,
         )
         detail = result.stdout + result.stderr
@@ -167,6 +168,17 @@ def appcast_checks(root, sparkle, identifier, port, key, secret, alternate_key, 
     rejected = root / "rejected" / "appcast.xml"
     generate(empty, first_image, first)
     generate(first, next_image, following)
+    predecessor_signature = run(*signer, "-p", first_image, capture_output=True, text=True).stdout.strip()
+    predecessor_args = ("--predecessor-image", first_image, "--predecessor-sha256",
+                        hashlib.sha256(first_image.read_bytes()).hexdigest(),
+                        "--predecessor-signature", predecessor_signature)
+    bootstrap = root / "bootstrap16" / "appcast.xml"
+    generate(empty, next_image, bootstrap, extra=predecessor_args)
+    generate(empty, next_image, rejected, extra=(*predecessor_args[:3], "0" * 64, *predecessor_args[4:]),
+             error="predecessor checksum")
+    generate(empty, next_image, rejected, extra=(*predecessor_args[:-1], "invalid"),
+             error="Appcast generation failed")
+    print("PASS: empty feed -> build 16 requires exact signed shipped build 15 predecessor; bad checksum/signature rejected", flush=True)
     assert empty.read_bytes() == signed_empty
     releases = ((first, first_image, "15", "1.0.2"), (following, next_image, "16", "1.0.3"))
     for output, artifact, build, version in releases:

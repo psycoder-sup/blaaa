@@ -145,8 +145,9 @@ verify_image() {
     mountpoint="$work/mounted"
     hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mountpoint" "$image"
     local -a visible=("$mountpoint"/*(N))
-    [[ "${#visible}" == 2 && -d "$mountpoint/Blaaa.app" && ! -L "$mountpoint/Blaaa.app" ]]
+    [[ "${#visible}" == 3 && -d "$mountpoint/Blaaa.app" && ! -L "$mountpoint/Blaaa.app" ]]
     [[ -L "$mountpoint/Applications" && "$(readlink "$mountpoint/Applications")" == /Applications ]]
+    cmp "$mountpoint/ThirdPartyNotices.txt" Resources/ThirdPartyNotices.txt
     [[ -f "$mountpoint/.DS_Store" && -f "$mountpoint/.background.tiff" ]]
     mkdir "$work/install"
     ditto "$mountpoint/Blaaa.app" "$work/install/Blaaa.app"
@@ -206,7 +207,7 @@ else
     image="$work/Blaaa.dmg"
     mkdir "$work/dmg-tmp"
     TMPDIR="$work/dmg-tmp" python3 -m dmgbuild -s "$work/source/scripts/mac-dmg.py" \
-        -D "app=$app" -D "background=$work/source/Resources/InstallerBackground.png" Blaaa "$image"
+        -D "notices=$work/source/Resources/ThirdPartyNotices.txt" -D "app=$app" -D "background=$work/source/Resources/InstallerBackground.png" Blaaa "$image"
     if [[ "$mode" == prepare ]]; then
         codesign --sign "$identity" --timestamp --identifier dev.psycoder.blaaa.dmg "$image"
     fi

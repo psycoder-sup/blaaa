@@ -48,3 +48,9 @@ python3 Tests/UpdaterHeadless/run.py "$swift_scratch/artifacts/sparkle/Sparkle"
 ```
 
 The probe uses a console driver with Sparkle, loopback feeds, disposable signing keys, and non-browsable read-only synthetic DMGs. It checks the first-release generator, the no-update result for the signed empty feed, signature and bundle failures, upgrade discovery on build 14, and no update on the same or higher build. It also covers transport failure, HTTP 404, cancel, decline and the read-only diagnostic. A separate test drives Blaaa's deferral code with injected activity and a manual scheduler. The probes never open Blaaa, display an alert, download an enclosure, or install an update.
+
+## Build 16 after the shipped DMG-only build 15
+
+Build 15 shipped as a versioned download while the production feed remained signed and empty. To stage build 16 directly from that exact empty snapshot, additionally pass `--predecessor-image`, `--predecessor-sha256`, and `--predecessor-signature` from the preserved build 15 release record. The generator requires a signed/notarized 1.0.2 build 15 DMG with the same identifier, feed and public key, verifies its checksum and existing Sparkle signature, and permits only 1.0.3 build 16 in this bootstrap case. It does not synthesize a build 15 feed item. Nonempty feeds still require a strictly advancing build.
+
+Production enclosures use `https://psycoder.dev/blaaa/downloads/VERSION-BUILD/Blaaa-VERSION-BUILD-macos-arm64.dmg`. Preserve the prior signed feed and shipped DMG; publish neither the staged feed nor the new download until separately coordinated.

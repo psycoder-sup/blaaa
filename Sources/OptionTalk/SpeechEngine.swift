@@ -159,7 +159,7 @@ final class AudioBridge: @unchecked Sendable {
         configuration = (module, analyzer, format)
     }
 
-    static func make(module: LocalModule, preload: Bool) async throws -> PreparedSpeech {
+    static func make(module: LocalModule, preload: Bool, isCurrent: () -> Bool = { true }) async throws -> PreparedSpeech {
         guard await AssetInventory.status(forModules: [module.module]) == .installed else {
             throw TalkError(L10n.text("speech.installModel"))
         }
@@ -167,9 +167,9 @@ final class AudioBridge: @unchecked Sendable {
         guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module.module]) else {
             throw TalkError(L10n.text("speech.noFormat"))
         }
-        let options = SpeechAnalyzer.Options(priority: .userInitiated, modelRetention: .processLifetime)
+        let options = SpeechAnalyzer.Options(priority: .userInitiated, modelRetention: .whileInUse)
         let analyzer = SpeechAnalyzer(modules: [module.module], options: options)
-        if preload { try await analyzer.prepareToAnalyze(in: format) }
+        if preload && isCurrent() { try await analyzer.prepareToAnalyze(in: format) }
         try Task.checkCancellation()
         return PreparedSpeech(module: module, analyzer: analyzer, format: format)
     }
@@ -178,6 +178,32 @@ final class AudioBridge: @unchecked Sendable {
         guard let configuration else { throw TalkError(L10n.text("speech.usedAnalyzer")) }
         self.configuration = nil
         return configuration
+    }
+}
+
+/// Asset availability is independent of keeping an analyzer warm for the selected engine.
+@MainActor struct AppleSpeechPreparation {
+    let name: String
+    let available: Bool
+    let speech: PreparedSpeech?
+
+    static func load(locale: String, download: Bool, preload: Bool, isCurrent: () -> Bool) async throws -> AppleSpeechPreparation {
+        let chosen = try await LocalModule.select(locale)
+        switch await AssetInventory.status(forModules: [chosen.module]) {
+        case .unsupported: throw TalkError(L10n.text("models.unsupported"))
+        case .installed: break
+        default:
+            guard download else { return .init(name: chosen.name, available: false, speech: nil) }
+            if let request = try await AssetInventory.assetInstallationRequest(supporting: [chosen.module]) {
+                try await request.downloadAndInstall()
+            }
+        }
+        guard await AssetInventory.status(forModules: [chosen.module]) == .installed else {
+            throw TalkError(L10n.text("speech.installModel"))
+        }
+        // Asset lookup/download can suspend across an engine or locale switch.
+        let speech = preload && isCurrent() ? try await PreparedSpeech.make(module: chosen, preload: true, isCurrent: isCurrent) : nil
+        return .init(name: chosen.name, available: true, speech: speech)
     }
 }
 
@@ -192,7 +218,7 @@ final class AudioBridge: @unchecked Sendable {
 
 @MainActor final class SpeechSession: DictationSpeech {
     private lazy var engine = AVAudioEngine()
-    private var analyzer: SpeechAnalyzer?
+    private(set) var analyzer: SpeechAnalyzer?
     private var bridge: AudioBridge?
     private var results: Task<Void, Error>?
     private var tapped = false
@@ -322,6 +348,7 @@ final class AudioBridge: @unchecked Sendable {
         guard receivedInput else { throw SpeechInputError.noRecording }
         PipelineDiagnostics.shared.record("FINALIZE_BEGIN")
         guard let analyzer else { throw TalkError(L10n.text("speech.noSession")) }
+        defer { self.analyzer = nil; results = nil }
         try await analyzer.finalizeAndFinishThroughEndOfInput()
         try await results?.value
         PipelineDiagnostics.shared.record("FINALIZE_DONE", fields: ["characters": String(transcript.finalized.count)])
@@ -329,8 +356,11 @@ final class AudioBridge: @unchecked Sendable {
         return transcript.finalized.trimmingCharacters(in: .whitespacesAndNewlines)
     }
     func cancel() {
-        cancelled = true; stopAudio(); results?.cancel()
-        if let analyzer { Task { await analyzer.cancelAndFinishNow() } }
+        cancelled = true; stopAudio()
+        results?.cancel(); results = nil
+        let finishing = analyzer
+        analyzer = nil
+        if let finishing { Task { await finishing.cancelAndFinishNow() } }
     }
 }
 

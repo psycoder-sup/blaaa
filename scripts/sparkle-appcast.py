@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import base64
+import hashlib
 from contextlib import contextmanager
 import os
 from pathlib import Path
@@ -148,7 +149,20 @@ def publish_local(args):
         require(image.name == f"Blaaa-{version}-{build}-macos-arm64.dmg", "DMG name does not match its signed app.")
         prior = previous_build(args.previous, bundle, signer, root)
         if prior is None:
-            require(build == "15", "Only build 15 may follow the signed empty appcast.")
+            if build != "15":
+                require(build == "16" and args.predecessor_image and args.predecessor_sha256 and args.predecessor_signature,
+                        "Only build 15 may follow the signed empty appcast without a verified shipped predecessor for build 16.")
+                predecessor = args.predecessor_image.resolve(strict=True)
+                require(hashlib.sha256(predecessor.read_bytes()).hexdigest() == args.predecessor_sha256,
+                        "Shipped predecessor checksum does not match the release record.")
+                run(*signer, "--verify", predecessor, args.predecessor_signature)
+                old_root = root / "predecessor"
+                old_root.mkdir()
+                old = release_metadata(predecessor, old_root, production=not test)
+                require(old["CFBundleIdentifier"] == bundle and old["SUPublicEDKey"] == public_key
+                        and old["SUFeedURL"] == feed and old["CFBundleVersion"] == "15"
+                        and old["CFBundleShortVersionString"] == "1.0.2" and version == "1.0.3",
+                        "Expected the signed shipped 1.0.2 build 15 predecessor on the same channel and key.")
         else:
             require(int(build) > prior, "Build must advance past the previous signed appcast.")
 
@@ -168,7 +182,7 @@ def publish_local(args):
         XML.SubElement(item, sparkle("hardwareRequirements")).text = "arm64"
         XML.SubElement(item, "description", {sparkle("format"): "markdown"}).text = notes
         XML.SubElement(item, "enclosure", {
-            "url": site + image.name,
+            "url": site + (f"downloads/{version}-{build}/" if not test else "") + image.name,
             "type": "application/octet-stream",
             "length": str(image.stat().st_size),
             sparkle("edSignature"): signature,
@@ -190,6 +204,9 @@ def main():
     parser.add_argument("--test-public-key")
     parser.add_argument("--previous", required=True,
                         help="Path to the current signed appcast. A signed empty feed can bootstrap build 15.")
+    parser.add_argument("--predecessor-image", type=Path, help="Shipped build 15 DMG when bootstrapping build 16 from the empty feed.")
+    parser.add_argument("--predecessor-sha256", help="SHA-256 from the shipped predecessor release record.")
+    parser.add_argument("--predecessor-signature", help="Existing Sparkle enclosure signature from the predecessor release record.")
     parser.add_argument("--notes", type=Path, required=True, help="Markdown release notes embedded in the signed feed.")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("image", type=Path)

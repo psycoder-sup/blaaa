@@ -32,6 +32,7 @@ actor NanoSpeechRuntime {
     private let pipeline = CoherePipeline()
     private let models: CoherePipeline.LoadedModels
     private var prediction: Task<String, Error>?
+    private var predictionID: UUID?
 
     init(directory: URL) async throws {
         models = try await CoherePipeline.loadModels(
@@ -43,6 +44,8 @@ actor NanoSpeechRuntime {
     func decode(_ samples: [Float], final: Bool) async throws -> String {
         try Task.checkCancellation()
         let preceding = prediction
+        let id = UUID()
+        predictionID = id
         let work = Task { [pipeline, models] in
             _ = await preceding?.result
             try Task.checkCancellation()
@@ -58,6 +61,9 @@ actor NanoSpeechRuntime {
             return result.text.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         prediction = work
+        defer {
+            if predictionID == id { prediction = nil; predictionID = nil }
+        }
         return try await withTaskCancellationHandler {
             try await work.value
         } onCancel: {
