@@ -153,6 +153,7 @@ struct SettingsSearchResult: Identifiable {
             ("settings.shortcut", .shortcut),
             ("settings.webPaste", .insertion),
             ("models.useNano", .nano),
+            ("models.nanoLanguage", .nano),
             ("models.appleLanguage", .apple),
             ("models.prepare", .apple),
             ("permissions.microphone", .permissions),

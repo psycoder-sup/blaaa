@@ -90,3 +90,7 @@ The decode-only Nano fixture accepts synthetic WAV files and uses the staged app
 "$staged_app/Contents/MacOS/OptionTalk" --nano-fixture 0 "$scratch/report" \
   "$scratch/ko.wav" "$scratch/quiet.wav" "$scratch/empty.wav"
 ```
+
+Nano language: Settings → Voice Models → Nano recognition language offers Automatic (multilingual, default) or Korean. Korean may reduce wrong-language output on short Korean clips, but may reduce English accuracy; it does not guarantee correct transcription. The choice is saved independently of Apple recognition language and captured when each Nano session is created, for both preview and final recognition. No extra inference or model is used.
+
+한국어 고정: 메뉴 막대 Blaaa → 설정… → 음성 모델 → Nano 인식 언어에서 선택합니다. 기본값은 다국어 자동 감지이며 Apple 인식 언어와 별개입니다. 한국어 고정에서는 영어 인식이 덜 정확할 수 있고, 선택은 다음 Nano 세션부터 미리보기와 최종 결과에 함께 적용됩니다.

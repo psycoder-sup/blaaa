@@ -317,6 +317,18 @@ struct SettingsView: View {
                         .accessibilityIdentifier("BlaaaSettingsUseNano")
                 }
             }
+            group {
+                row(L10n.text("models.nanoLanguage"), caption: L10n.text("models.nanoLanguage.detail")) {
+                    Picker(L10n.text("models.nanoLanguage"), selection: $model.nanoRecognitionLanguage) {
+                        ForEach(NanoRecognitionLanguage.allCases, id: \.self) { language in
+                            Text(language.title).tag(language)
+                        }
+                    }
+                    .labelsHidden()
+                    .disabled(model.busy)
+                    .accessibilityIdentifier("BlaaaSettingsNanoLanguage")
+                }
+            }
             .id(SettingsGroup.nano)
             group {
                 row(L10n.text("models.appleLanguage")) {

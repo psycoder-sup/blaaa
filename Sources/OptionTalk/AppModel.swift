@@ -70,6 +70,12 @@ enum OnboardingInput: Equatable {
     @Published var allowPaste: Bool {
         didSet { preferences.set(allowPaste, forKey: "allowPaste") }
     }
+    @Published var nanoRecognitionLanguage: NanoRecognitionLanguage {
+        didSet {
+            preferences.set(nanoRecognitionLanguage.rawValue, forKey: "nanoRecognitionLanguage")
+            if nano != nil { nanoStatus = L10n.text(nanoRecognitionLanguage == .korean ? "models.nanoReadyKorean" : "models.nanoReady") }
+        }
+    }
     @Published var useNano: Bool {
         didSet {
             guard useNano != oldValue else { return }
@@ -97,7 +103,7 @@ enum OnboardingInput: Equatable {
     var modelReady: Bool { activeNano != nil || appleModelReady }
 
     func makeDictationSpeech() -> DictationSpeech {
-        if let activeNano { return NanoSpeechSession(runtime: activeNano) }
+        if let activeNano { return NanoSpeechSession(runtime: activeNano, recognitionLanguage: nanoRecognitionLanguage) }
         return SpeechSession()
     }
     var showsLivePreview: Bool { recording && !preview.isEmpty }
@@ -142,6 +148,7 @@ enum OnboardingInput: Equatable {
     ) {
         self.sessionFixture = sessionFixture
         self.preferences = preferences
+        nanoRecognitionLanguage = NanoRecognitionLanguage(rawValue: preferences.string(forKey: "nanoRecognitionLanguage") ?? "") ?? .automatic
         dictionary = DictionaryStore(url: dictionaryURL)
         shortcut = OptionSide(rawValue: preferences.string(forKey: "optionSide") ?? "left") ?? .left
         locale = preferences.string(forKey: "locale") ?? (firstOnboarding
@@ -249,7 +256,7 @@ enum OnboardingInput: Equatable {
                 let loaded = try await loadNano()
                 guard !Task.isCancelled, let self, self.nanoGeneration == generation, self.useNano, !self.shuttingDown else { return }
                 nano = loaded
-                nanoStatus = loaded == nil ? L10n.text("models.nanoMissing") : L10n.text("models.nanoReady")
+                nanoStatus = loaded == nil ? L10n.text("models.nanoMissing") : L10n.text(nanoRecognitionLanguage == .korean ? "models.nanoReadyKorean" : "models.nanoReady")
                 if loaded != nil { PipelineDiagnostics.shared.record("NANO_MODEL_READY") }
             } catch {
                 guard !Task.isCancelled, let self, self.nanoGeneration == generation, self.useNano, !self.shuttingDown else { return }
@@ -670,7 +677,7 @@ enum OnboardingInput: Equatable {
             guard !busy else { throw TalkError(L10n.text("dictionary.waitForDictation")) }
             guard let activeNano else { throw TalkError(L10n.text("dictionary.nanoRequired")) }
             recordingCue(nil)
-            return NanoSpeechSession(runtime: activeNano, previewsEnabled: false)
+            return NanoSpeechSession(runtime: activeNano, previewsEnabled: false, recognitionLanguage: nanoRecognitionLanguage)
         }
     }
     private func startMeter() {

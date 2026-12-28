@@ -171,7 +171,7 @@
 "models.nanoLoading" = "Cohere Nano · Preloading…";
 "models.nanoMissing" = "Cohere Nano · Model files missing";
 "models.nanoOff" = "Cohere Nano · Off";
-"models.nanoReady" = "Cohere Nano · Automatic Korean and English detection";
+"models.nanoReady" = "Cohere Nano · Multilingual automatic detection";
 "models.preload" = "%1$@ · Preloading…";
 "models.prepare" = "Prepare Model";
 "models.prepare.search" = "download install preload";
@@ -362,3 +362,10 @@
 "recovery.restore" = "Restore Clipboard";
 "recovery.restored" = "Previous clipboard restored.";
 "indicator.clipboardUnconfirmed" = "Copied. Check for delayed insertion before pasting once.";
+
+"models.nanoLanguage" = "Nano recognition language";
+"models.nanoAutomatic" = "Automatic (multilingual)";
+"models.nanoKorean" = "Korean";
+"models.nanoLanguage.detail" = "Automatic detects multiple languages. English may be less accurate with Korean selected.";
+"models.nanoReadyKorean" = "Cohere Nano · Korean";
+"models.nanoLanguage.search" = "automatic multilingual Korean fixed recognition language";

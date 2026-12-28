@@ -171,7 +171,7 @@
 "models.nanoLoading" = "Cohere Nano · 미리 불러오는 중…";
 "models.nanoMissing" = "Cohere Nano · 모델 파일 없음";
 "models.nanoOff" = "Cohere Nano · 꺼짐";
-"models.nanoReady" = "Cohere Nano · 한국어/English 자동 감지";
+"models.nanoReady" = "Cohere Nano · 다국어 자동 감지";
 "models.preload" = "%1$@ · 미리 불러오는 중…";
 "models.prepare" = "모델 준비";
 "models.prepare.search" = "다운로드 설치";
@@ -362,3 +362,10 @@
 "recovery.restore" = "클립보드 복원";
 "recovery.restored" = "이전 클립보드를 복원했습니다.";
 "indicator.clipboardUnconfirmed" = "복사했습니다. 늦게 입력됐는지 확인한 뒤 한 번만 붙여넣으세요.";
+
+"models.nanoLanguage" = "Nano 인식 언어";
+"models.nanoAutomatic" = "자동 감지 (다국어)";
+"models.nanoKorean" = "한국어 고정";
+"models.nanoLanguage.detail" = "자동 감지는 여러 언어를 인식합니다. 한국어 고정에서는 영어 인식이 덜 정확할 수 있습니다.";
+"models.nanoReadyKorean" = "Cohere Nano · 한국어 고정";
+"models.nanoLanguage.search" = "자동 감지 다국어 한국어 고정 인식 언어";

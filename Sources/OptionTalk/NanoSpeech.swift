@@ -2,6 +2,12 @@ import AVFoundation
 import FluidAudio
 import Foundation
 
+enum NanoRecognitionLanguage: String, CaseIterable {
+    case automatic, korean
+    var language: CohereAsrConfig.Language? { self == .korean ? .korean : nil }
+    var title: String { L10n.text(self == .korean ? "models.nanoKorean" : "models.nanoAutomatic") }
+}
+
 /// Predictions wait for the preceding request, including a cancelled Core ML preview.
 actor NanoSpeechRuntime {
     static let sampleRate = 16_000
@@ -41,7 +47,7 @@ actor NanoSpeechRuntime {
         )
     }
 
-    func decode(_ samples: [Float], final: Bool) async throws -> String {
+    func decode(_ samples: [Float], final: Bool, recognitionLanguage: NanoRecognitionLanguage = .automatic) async throws -> String {
         try Task.checkCancellation()
         let preceding = prediction
         let id = UUID()
@@ -51,7 +57,7 @@ actor NanoSpeechRuntime {
             try Task.checkCancellation()
 
             let result = try await pipeline.transcribeLong(
-                audio: samples, models: models, language: nil, transcriptMode: .verbatim,
+                audio: samples, models: models, language: recognitionLanguage.language, transcriptMode: .verbatim,
                 chunking: .pauseAligned(maxSeconds: 20, searchSeconds: 4), skipSilentWindows: true
             )
             try Task.checkCancellation()
@@ -150,6 +156,7 @@ final class NanoAudioInput: @unchecked Sendable {
     private static let previewWindow = 10 * NanoSpeechRuntime.sampleRate
     private static let captureLimit = 121 * NanoSpeechRuntime.sampleRate
 
+    let recognitionLanguage: NanoRecognitionLanguage
     private let runtime: NanoSpeechRuntime
     private let fixture: (url: URL, speed: Double)?
     private let previewsEnabled: Bool
@@ -167,7 +174,8 @@ final class NanoAudioInput: @unchecked Sendable {
     var inputLevel: Int { input?.inputLevel ?? 0 }
     var inputBands: BandSnapshot { input?.inputBands ?? .zero }
 
-    init(runtime: NanoSpeechRuntime, fixture: (url: URL, speed: Double)? = nil, previewsEnabled: Bool = true) {
+    init(runtime: NanoSpeechRuntime, fixture: (url: URL, speed: Double)? = nil, previewsEnabled: Bool = true, recognitionLanguage: NanoRecognitionLanguage = .automatic) {
+        self.recognitionLanguage = recognitionLanguage
         self.runtime = runtime
         self.fixture = fixture
         self.previewsEnabled = previewsEnabled
@@ -246,10 +254,10 @@ final class NanoAudioInput: @unchecked Sendable {
         let window = Array(samples.suffix(Self.previewWindow))
         let rolled = window.count < samples.count
         lastPreviewSample = samples.count
-        preview = Task { [weak self, runtime] in
+        preview = Task { [weak self, runtime, recognitionLanguage] in
             defer { self?.preview = nil }
             do {
-                let decoded = try await runtime.decode(window, final: false)
+                let decoded = try await runtime.decode(window, final: false, recognitionLanguage: recognitionLanguage)
                 guard let self, phase == .listening, !Task.isCancelled, !decoded.isEmpty else { return }
                 let value = rolled ? "… " + decoded : decoded
                 if value != lastPreviewText {
@@ -274,7 +282,7 @@ final class NanoAudioInput: @unchecked Sendable {
         try await reader?.value
         try Task.checkCancellation()
         guard phase == .ended else { throw CancellationError() }
-        return try await runtime.decode(samples, final: true)
+        return try await runtime.decode(samples, final: true, recognitionLanguage: recognitionLanguage)
     }
 
     func cancel() {
