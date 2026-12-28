@@ -566,11 +566,13 @@ import OptionTalkCore
         buttonSession = false
         Task {
             guard !shuttingDown else { return }
+            // A usable runtime can serve a held re-press before an optional refresh.
+            if let pending = pendingPress, !busy, !preparingModel, modelReady,
+               pending.generation == appleGeneration {
+                pendingPress = nil
+                if pending.fromButton ? buttonHeld : keys.held { begin(fromButton: pending.fromButton) }
+            }
             if !useNano, preloadedSpeech == nil { await checkModel(download: false) }
-            guard let pending = pendingPress, !busy, !preparingModel, modelReady,
-                  pending.generation == appleGeneration else { return }
-            pendingPress = nil
-            if pending.fromButton ? buttonHeld : keys.held { begin(fromButton: pending.fromButton) }
         }
     }
     func runAudioFixture(_ url: URL) async {
