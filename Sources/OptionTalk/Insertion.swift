@@ -223,9 +223,6 @@ extension DictationInsertionTarget {
             recovery?.request?.response(result.rawValue)
             PipelineDiagnostics.shared.record("AX_INSERT_RESPONSE", fields: ["pid": String(pid), "code": String(result.rawValue), "web": String(web)])
             // Any issued write can be asynchronous. Read it back, but never send a second write.
-            if (AX.get(element, kAXValueAttribute) as? String)?.utf16.elementsEqual(expected.utf16) != true {
-                try? await Task.sleep(nanoseconds: 180_000_000)
-            }
             if !Task.isCancelled, await verifyEventually(expected, route: "ax", textLength: text.count, request: recovery?.request) {
                 return .inserted(L10n.text("insertion.confirmed"))
             }

@@ -51,6 +51,17 @@ enum L10n { static func text(_ key: String) -> String { key } }
             return (board, .init(board: board, fallback: .init(changeAtRelease: board.changeCount) { true }))
         }
         do {
+            let (board, recovery) = setup(); var posts = 0
+            var editor = ""
+            let result = try await ClipboardPaste.run(payload, on: board, recovery: recovery,
+                verifyPaste: {
+                    try? await Task.sleep(for: .milliseconds(80))
+                    editor = payload
+                    return InsertionPolicy.confirms(expected: payload, actual: editor)
+                }, canPost: { true }, post: { posts += 1 })
+            expect(result == .posted && posts == 1 && board.text == "old", "late read-only confirmation avoids recovery and restores board")
+        }
+        do {
             let (board, recovery) = setup()
             expect(recovery.copyResult(payload) == .ready && board.text == payload, "direct unconfirmed manual payload")
             // No input is reissued by copying. A delayed original write is still possible.
