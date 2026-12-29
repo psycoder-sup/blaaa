@@ -86,8 +86,8 @@ Use `./scripts/build.sh --stage` while the app is running. After dictation ends,
 
 ## Contributing and third-party notices
 
-If you have repository access, use an issue or a focused PR. Include the app version, macOS version, editor, reproduction steps, and whether clipboard compatibility is enabled. Remove private text, audio, pairing codes, and credentials from reports.
+Use an issue or a focused PR. Include the app version, macOS version, editor, reproduction steps, and whether clipboard compatibility is enabled. Remove private text, audio, pairing codes, and credentials from reports.
 
-This repository currently has no top-level license granting reuse of Blaaa's own source. Confirm terms with the owner before redistribution. Third-party terms do not license the whole application.
+Blaaa's own code is licensed under the [MIT License](LICENSE), copyright (c) 2026 psycoder-sup. This grant covers only Blaaa's own code. It does not grant rights to documentation, branding, artwork, third-party dependencies or notices, or separately downloaded model weights. Third-party materials retain their own terms and required notices.
 
 See [bundled third-party notices](Resources/ThirdPartyNotices.txt) for FluidAudio 0.18.7, Sparkle 2.11.0, and their included attributions. That file is labeled build 15 and is not a current whole-repository license audit. The [download page](https://psycoder.dev/blaaa/) links release-specific notices. Nano uses the [Cohere model](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) and a [pinned FluidInference Core ML conversion](https://huggingface.co/FluidInference/cohere-transcribe-2.0-nano-coreml/tree/e7abe35295a4d6e7cea3d8c81655f7223f10b31f), whose model cards identify Apache-2.0 terms. Model weights are downloaded separately.

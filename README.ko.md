@@ -86,8 +86,8 @@ macOS 27 이상, Xcode 27 SDK와 Swift 6.2 이상이 필요합니다. 첫 빌드
 
 ## 기여와 서드파티 고지
 
-저장소 접근 권한이 있다면 이슈나 범위가 명확한 PR을 사용하세요. 앱 버전, macOS 버전, 편집기, 재현 절차, 클립보드 호환 옵션 사용 여부를 포함하세요. 보고서에서 개인 문장, 음성, 연결 코드, 자격 증명은 제거하세요.
+이슈나 범위가 명확한 PR을 사용하세요. 앱 버전, macOS 버전, 편집기, 재현 절차, 클립보드 호환 옵션 사용 여부를 포함하세요. 보고서에서 개인 문장, 음성, 연결 코드, 자격 증명은 제거하세요.
 
-현재 이 저장소에는 Blaaa 자체 소스의 재사용을 허용하는 최상위 라이선스가 없습니다. 재배포 전에 소유자에게 조건을 확인하세요. 서드파티 라이선스가 앱 전체에 적용되는 것은 아닙니다.
+Blaaa 자체 코드는 [MIT 라이선스](LICENSE)를 따르며 저작권 표기는 copyright (c) 2026 psycoder-sup입니다. 이 허가는 Blaaa 자체 코드에만 적용됩니다. 문서, 브랜드, 아트워크, 서드파티 의존성과 고지, 별도로 다운로드하는 모델 가중치에 대한 권리를 부여하지 않습니다. 서드파티 자료에는 각 자료의 조건과 필수 고지가 유지됩니다.
 
 FluidAudio 0.18.7, Sparkle 2.11.0과 포함된 구성 요소의 표기는 [번들 서드파티 고지](Resources/ThirdPartyNotices.txt)를 참고하세요. 이 파일은 빌드 15로 표시되어 있으며 현재 저장소 전체의 라이선스 감사 결과가 아닙니다. [다운로드 페이지](https://psycoder.dev/blaaa/)는 릴리스별 고지를 제공합니다. Nano는 [Cohere 모델](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)과 [고정된 FluidInference Core ML 변환본](https://huggingface.co/FluidInference/cohere-transcribe-2.0-nano-coreml/tree/e7abe35295a4d6e7cea3d8c81655f7223f10b31f)을 사용합니다. 두 모델 카드는 Apache-2.0 조건을 표시하며 모델 가중치는 별도로 다운로드합니다.
