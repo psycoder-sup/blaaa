@@ -91,6 +91,8 @@ import XCTest
     @MainActor private final class Fixture {
         static let final = "합성 hello 😀"
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        private let preferencesName = "local.blaaa.tests." + UUID().uuidString
+        private lazy var isolatedPreferences = UserDefaults(suiteName: preferencesName)!
         let board = Board()
         let target: Target
         let speech = Speech()
@@ -98,7 +100,7 @@ import XCTest
         lazy var model = AppModel(sessionFixture: .init(pid: 0, allowPaste: target.paste,
             makeSpeech: { [speech] in speech }, captureTarget: { [target] in target }, clipboard: board,
             allowsClipboardRecovery: { [weak self] in self?.allowed == true }),
-            dictionaryURL: root.appendingPathComponent("dictionary.json"), useNano: true,
+            dictionaryURL: root.appendingPathComponent("dictionary.json"), preferences: isolatedPreferences, useNano: true,
             loadNano: { nil })
         init(paste: Bool) { target = Target(paste: paste, board: board) }
         func run() async throws {
@@ -111,6 +113,7 @@ import XCTest
             board.failures = 0
             _ = ClipboardPaste.restorePending()
             model.shutdown()
+            isolatedPreferences.removePersistentDomain(forName: preferencesName)
             try? FileManager.default.removeItem(at: root)
         }
         func wait(_ condition: () -> Bool) async throws {

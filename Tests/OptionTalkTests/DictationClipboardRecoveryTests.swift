@@ -345,6 +345,8 @@ import XCTest
         get { protection.allowed }
         set { protection.allowed = newValue }
     }
+    private let preferencesName = "local.blaaa.tests." + UUID().uuidString
+    private lazy var isolatedPreferences = UserDefaults(suiteName: preferencesName)!
     private let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
 
     init(capture: @escaping @MainActor () throws -> DictationInsertionTarget) throws {
@@ -354,7 +356,8 @@ import XCTest
         model = AppModel(sessionFixture: .init(pid: 0, allowPaste: false, makeSpeech: { [speech] in speech },
                                                captureTarget: capture, clipboard: pasteboard,
                                                allowsClipboardRecovery: { protection.allowed }),
-                         dictionaryURL: directory.appendingPathComponent("dictionary.json"))
+                         dictionaryURL: directory.appendingPathComponent("dictionary.json"),
+                         preferences: UserDefaults(suiteName: preferencesName)!)
         model.armSessionFixture()
         observation = model.clipboardRecovered.sink { [weak self] in self?.recoveryEvents += 1 }
         try model.dictionary.save(.init(spelling: "DemoKit", aliases: ["데모킷"]))
@@ -367,6 +370,7 @@ import XCTest
         _ = ClipboardPaste.restorePending()
         model.shutdown()
         board.releaseGlobally()
+        isolatedPreferences.removePersistentDomain(forName: preferencesName)
         try? FileManager.default.removeItem(at: directory)
     }
 

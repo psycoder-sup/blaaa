@@ -183,7 +183,12 @@ def appcast_checks(root, sparkle, identifier, port, key, secret, alternate_key, 
     releases = ((first, first_image, "15", "1.0.2"), (following, next_image, "16", "1.0.3"))
     for output, artifact, build, version in releases:
         run(*signer, "--verify", output)
-        item, = XML.parse(output).findall("./channel/item")
+        items = XML.parse(output).findall("./channel/item")
+        item = items[0]
+        assert [entry.findtext(f"{{{namespace}}}version") for entry in items] == (["15"] if build == "15" else ["16", "15"])
+        if build == "16":
+            prior_item = XML.parse(first).find("./channel/item")
+            assert items[1].find("enclosure").attrib == prior_item.find("enclosure").attrib
         assert item.findtext(f"{{{namespace}}}version") == build
         assert item.findtext(f"{{{namespace}}}shortVersionString") == version
         assert item.findtext(f"{{{namespace}}}minimumSystemVersion") == "27.0"

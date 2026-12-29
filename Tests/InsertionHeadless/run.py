@@ -38,8 +38,13 @@ try:
                     "-module-cache-path", str(root / "modules"),
                     str(repo / "Sources/OptionTalkCore/Session.swift"), "-o", str(root / "libOptionTalkCore.dylib")],
                    cwd=root, env=env)
+    run(["xcrun", "swiftc", "-emit-module", "-emit-library", "-module-name", "BlaaaCompanionLink",
+         "-module-cache-path", str(root / "modules"),
+         *map(str, sorted((repo / "Sources/BlaaaCompanionLink").glob("*.swift"))),
+         "-o", str(root / "libBlaaaCompanionLink.dylib")], cwd=root, env=env)
     run(["xcrun", "swiftc", "-parse-as-library", "-module-cache-path", str(root / "modules"),
-                    "-I", str(root), "-L", str(root), "-lOptionTalkCore", "-Xlinker", "-rpath", "-Xlinker", str(root),
+                    "-I", str(root), "-L", str(root), "-lOptionTalkCore", "-lBlaaaCompanionLink", "-Xlinker", "-rpath", "-Xlinker", str(root),
+                    str(repo / "Sources/OptionTalk/Insertion.swift"),
                     str(repo / "Sources/OptionTalk/ClipboardRecovery.swift"),
                     str(repo / "Sources/OptionTalk/InsertionDiagnostics.swift"), str(Path(__file__).with_name("Checks.swift")),
                     "-o", str(root / "checks")], env=env)

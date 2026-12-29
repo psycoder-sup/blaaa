@@ -11,8 +11,8 @@ Option을 누른 채 말하고 놓으면, Mac의 지원되는 입력란에 말�
 [Blaaa Mac 앱 다운로드](https://psycoder.dev/blaaa/#download). DMG를 열고 Blaaa를 응용 프로그램 폴더로 옮긴 뒤 실행하세요.
 
 - 배포 앱은 Apple Silicon Mac과 macOS 27.0 이상이 필요합니다.
-- 현재 [다운로드 페이지](https://psycoder.dev/blaaa/)와 [업데이트 피드](https://psycoder.dev/blaaa/appcast.xml)는 **1.0.7 빌드 20**을 제공합니다. 이후 릴리스는 해당 페이지에서 확인하세요.
-- 별도 표시가 없으면 이 README는 해당 배포본을 설명합니다. `main`의 버전은 **1.0.8 빌드 21**입니다. 입력 결과를 기다려 확인하는 개선과, 클립보드 호환 옵션을 켰을 때 ChatGPT에서 붙여넣기를 우선하는 경로가 추가되었습니다. 현재 다운로드에는 포함되지 않습니다.
+- 현재 공개 배포본은 공식 [다운로드 페이지](https://psycoder.dev/blaaa/)와 [업데이트 피드](https://psycoder.dev/blaaa/appcast.xml)에서 확인하세요. 아래 소스 버전은 배포본보다 새로울 수 있습니다.
+- 별도 표시가 없으면 이 README는 공개 배포본을 설명합니다. `main`은 **1.0.9 빌드 22**입니다. 클립보드 호환 옵션을 켜면 허용된 입력란에서 표준 편집 → 붙여넣기 메뉴를 우선합니다. 메뉴를 발행하지 않았고 안전 조건을 유지할 때만 ⌘V로 대체하며 발행 결과가 불명확하면 자동 재전송하지 않습니다. 소스 변경이 이미 다운로드 가능하다는 뜻은 아닙니다.
 - [iPhone 동반 앱 소스](iPhone/README.md)는 별도 빌드·연결 안내를 따릅니다. Mac 다운로드 페이지는 iPhone 다운로드를 제공하지 않습니다. 개발용 검사 도구와 로컬 실험은 배포 기능이 아닙니다.
 
 ## 첫 받아쓰기
@@ -90,4 +90,4 @@ macOS 27 이상, Xcode 27 SDK와 Swift 6.2 이상이 필요합니다. 첫 빌드
 
 Blaaa 자체 코드는 [MIT 라이선스](LICENSE)를 따르며 저작권 표기는 copyright (c) 2026 psycoder-sup입니다. 이 허가는 Blaaa 자체 코드에만 적용됩니다. 문서, 브랜드, 아트워크, 서드파티 의존성과 고지, 별도로 다운로드하는 모델 가중치에 대한 권리를 부여하지 않습니다. 서드파티 자료에는 각 자료의 조건과 필수 고지가 유지됩니다.
 
-FluidAudio 0.18.7, Sparkle 2.11.0과 포함된 구성 요소의 표기는 [번들 서드파티 고지](Resources/ThirdPartyNotices.txt)를 참고하세요. 이 파일은 빌드 15로 표시되어 있으며 현재 저장소 전체의 라이선스 감사 결과가 아닙니다. [다운로드 페이지](https://psycoder.dev/blaaa/)는 릴리스별 고지를 제공합니다. Nano는 [Cohere 모델](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)과 [고정된 FluidInference Core ML 변환본](https://huggingface.co/FluidInference/cohere-transcribe-2.0-nano-coreml/tree/e7abe35295a4d6e7cea3d8c81655f7223f10b31f)을 사용합니다. 두 모델 카드는 Apache-2.0 조건을 표시하며 모델 가중치는 별도로 다운로드합니다.
+FluidAudio 0.18.7, Sparkle 2.11.0과 포함된 구성 요소의 표기는 [번들 서드파티 고지](Resources/ThirdPartyNotices.txt)를 참고하세요. 고지 제목은 이 소스 릴리스의 버전을 표시하며 저장소 전체의 라이선스 감사 결과는 아닙니다. [다운로드 페이지](https://psycoder.dev/blaaa/)는 릴리스별 고지를 제공합니다. Nano는 [Cohere 모델](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)과 [고정된 FluidInference Core ML 변환본](https://huggingface.co/FluidInference/cohere-transcribe-2.0-nano-coreml/tree/e7abe35295a4d6e7cea3d8c81655f7223f10b31f)을 사용합니다. 두 모델 카드는 Apache-2.0 조건을 표시하며 모델 가중치는 별도로 다운로드합니다.
