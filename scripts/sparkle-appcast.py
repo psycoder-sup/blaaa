@@ -187,6 +187,9 @@ def publish_local(args):
             "length": str(image.stat().st_size),
             sparkle("edSignature"): signature,
         })
+        # Preserve the already verified history snapshot, not a newly read input path.
+        for previous_item in XML.parse(root / "previous-appcast.xml").findall("./channel/item"):
+            channel.append(previous_item)
         XML.indent(rss)
         appcast = root / "appcast.xml"
         XML.ElementTree(rss).write(appcast, encoding="utf-8", xml_declaration=True)

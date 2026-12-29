@@ -93,8 +93,15 @@ public struct TargetFingerprint: Equatable {
     }
 }
 public enum InsertionPolicy {
+    public static func standardPasteMenu(title: String, identifier: String?, key: String?, modifiers: Int?, enabled: Bool, inEdit: Bool, localizedPaste: String) -> Bool {
+        let names: Set<String> = ["Paste", "붙여넣기", localizedPaste]
+        guard enabled, inEdit, names.contains(title), key == "v", modifiers == 0 else { return false }
+        guard let identifier, !identifier.isEmpty else { return true }
+        return ["paste", "paste:", "NSPaste", "NSPasteMenuItem"].contains(identifier)
+    }
+
     public static func pasteFirst(allowed: Bool, web: Bool, bundleID: String?) -> Bool {
-        allowed && (web || bundleID == "com.openai.codex")
+        allowed // General dictation always prefers the menu/paste transaction when permitted.
     }
     /// Only canonical line terminators may differ; all content and its position must match.
     public static func confirms(expected: String, actual: String?) -> Bool {
@@ -126,4 +133,55 @@ public struct Transcript {
         if isFinal { finalized += text; partial = "" } else { partial = text }
     }
     public var display: String { finalized + partial }
+}
+
+public enum MenuPasteTransport {
+    public enum Discovery<Node> { case candidate(Node), unavailable, stopped }
+    public enum Issuance: Equatable { case stopped, menuIssued, menuUncertain, keyIssued }
+    public struct Attributes<Node> {
+        public let role: String, title: String
+        public let identifier: String?, key: String?
+        public let modifiers: Int?
+        public let enabled: Bool
+        public let children: [Node]
+        public init(role: String, title: String, identifier: String? = nil, key: String? = nil, modifiers: Int? = nil, enabled: Bool = false, children: [Node] = []) {
+            self.role = role; self.title = title; self.identifier = identifier; self.key = key
+            self.modifiers = modifiers; self.enabled = enabled; self.children = children
+        }
+    }
+    @MainActor public static func find<Node>(root: Node?, editNames: Set<String>, localizedPaste: String,
+        safe: () -> Bool, withinBudget: () -> Bool, read: (Node) -> Attributes<Node>) -> Discovery<Node> {
+        guard safe() else { return .stopped }
+        guard let root else { return .unavailable }
+        var queue: [(Node, Bool)] = [(root, false)], matches: [Node] = []
+        var visited = 0
+        while let (node, inEdit) = queue.popLast() {
+            guard withinBudget(), visited < 200 else { return .stopped }
+            visited += 1
+            let a = read(node)
+            let edit = inEdit || (a.role == "AXMenuBarItem" && editNames.contains(a.title))
+            if a.role == "AXMenuItem", InsertionPolicy.standardPasteMenu(title: a.title, identifier: a.identifier,
+                key: a.key, modifiers: a.modifiers, enabled: a.enabled, inEdit: inEdit, localizedPaste: localizedPaste) { matches.append(node) }
+            if a.role == "AXMenuBarItem" && !edit { continue }
+            // A submenu beneath another action is not standard Edit > Paste.
+            if a.role == "AXMenuItem" { continue }
+            queue.append(contentsOf: a.children.map { ($0, edit) })
+        }
+        guard withinBudget(), safe(), matches.count <= 1 else { return .stopped }
+        return matches.first.map { .candidate($0) } ?? .unavailable
+    }
+    @MainActor public static func issue<Node>(discover: () -> Discovery<Node>, safe: () -> Bool,
+        ownsClipboard: () -> Bool, canKey: () -> Bool, press: (Node) -> Bool, key: () -> Void) -> Issuance {
+        guard safe(), ownsClipboard() else { return .stopped }
+        let selection = discover()
+        guard safe(), ownsClipboard() else { return .stopped }
+        switch selection {
+        case .stopped: return .stopped
+        case .candidate(let node):
+            return press(node) ? .menuIssued : .menuUncertain
+        case .unavailable:
+            guard canKey(), safe(), ownsClipboard() else { return .stopped }
+            key(); return .keyIssued
+        }
+    }
 }

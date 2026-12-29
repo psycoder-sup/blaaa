@@ -11,8 +11,8 @@ For example, put the caret in a message, hold the left Option key, say "I'll be 
 [Download Blaaa for Mac](https://psycoder.dev/blaaa/#download). Open the DMG, drag Blaaa to Applications, and launch it there.
 
 - The distributed app requires Apple silicon and macOS 27.0 or later.
-- The [download page](https://psycoder.dev/blaaa/) and [update feed](https://psycoder.dev/blaaa/appcast.xml) currently offer **1.0.7, build 20**. Check those pages for subsequent releases.
-- This README describes that release unless stated otherwise. `main` identifies itself as **1.0.8, build 21** and adds delayed insertion verification and a paste-first route for ChatGPT when clipboard compatibility is enabled. Those changes are not in the current download.
+- Find the currently published release on the official [download page](https://psycoder.dev/blaaa/) and [update feed](https://psycoder.dev/blaaa/appcast.xml); the source version below may be newer.
+- Unless noted, this README describes the published app. `main` is **1.0.9, build 22**: when clipboard compatibility is enabled, eligible fields prefer the standard Edit → Paste menu. Command-V is used only when no menu action was issued and safety still permits it; ambiguous delivery is never automatically retried. Source changes are not a claim that the release is already downloadable.
 - The [iPhone companion source](iPhone/README.md) has separate build and pairing instructions. No iPhone download is offered on the Mac download page. Development fixtures and local experiments are not release features.
 
 ## Your first dictation
@@ -90,4 +90,4 @@ Use an issue or a focused PR. Include the app version, macOS version, editor, re
 
 Blaaa's own code is licensed under the [MIT License](LICENSE), copyright (c) 2026 psycoder-sup. This grant covers only Blaaa's own code. It does not grant rights to documentation, branding, artwork, third-party dependencies or notices, or separately downloaded model weights. Third-party materials retain their own terms and required notices.
 
-See [bundled third-party notices](Resources/ThirdPartyNotices.txt) for FluidAudio 0.18.7, Sparkle 2.11.0, and their included attributions. That file is labeled build 15 and is not a current whole-repository license audit. The [download page](https://psycoder.dev/blaaa/) links release-specific notices. Nano uses the [Cohere model](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) and a [pinned FluidInference Core ML conversion](https://huggingface.co/FluidInference/cohere-transcribe-2.0-nano-coreml/tree/e7abe35295a4d6e7cea3d8c81655f7223f10b31f), whose model cards identify Apache-2.0 terms. Model weights are downloaded separately.
+See [bundled third-party notices](Resources/ThirdPartyNotices.txt) for FluidAudio 0.18.7, Sparkle 2.11.0, and their included attributions. The notice header identifies this source release; it is not a whole-repository license audit. The [download page](https://psycoder.dev/blaaa/) links release-specific notices. Nano uses the [Cohere model](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) and a [pinned FluidInference Core ML conversion](https://huggingface.co/FluidInference/cohere-transcribe-2.0-nano-coreml/tree/e7abe35295a4d6e7cea3d8c81655f7223f10b31f), whose model cards identify Apache-2.0 terms. Model weights are downloaded separately.

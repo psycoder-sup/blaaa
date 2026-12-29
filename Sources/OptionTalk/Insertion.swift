@@ -89,6 +89,35 @@ import OptionTalkCore
     }
 }
 
+/// Discovery never issues input. Once AXPress is called its delivery is ambiguous.
+@MainActor enum PasteMenu {
+    typealias Discovery = MenuPasteTransport.Discovery<AXUIElement>
+    static func find(pid: pid_t, safe: () -> Bool) -> Discovery {
+        guard safe() else { return .stopped }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.025)
+        let deadline = ContinuousClock.now + .milliseconds(100)
+        let bundle = Bundle(identifier: "com.apple.AppKit")
+        return MenuPasteTransport.find(root: AX.element(app, kAXMenuBarAttribute),
+            editNames: ["Edit", "편집", bundle?.localizedString(forKey: "Edit", value: nil, table: "MenuCommands") ?? "Edit"],
+            localizedPaste: bundle?.localizedString(forKey: "Paste", value: nil, table: "MenuCommands") ?? "Paste",
+            safe: safe, withinBudget: { !Task.isCancelled && ContinuousClock.now < deadline }, read: { node in
+                AXUIElementSetMessagingTimeout(node, 0.015)
+                return .init(role: AX.get(node, kAXRoleAttribute) as? String ?? "",
+                    title: AX.get(node, kAXTitleAttribute) as? String ?? "",
+                    identifier: AX.get(node, "AXIdentifier") as? String,
+                    key: AX.get(node, "AXMenuItemCmdChar") as? String,
+                    modifiers: (AX.get(node, "AXMenuItemCmdModifiers") as? NSNumber)?.intValue,
+                    enabled: AX.get(node, kAXEnabledAttribute) as? Bool == true,
+                    children: AX.get(node, kAXChildrenAttribute) as? [AXUIElement] ?? [])
+            })
+    }
+    static func issue(_ menu: AXUIElement) -> Bool {
+        let response = AXUIElementPerformAction(menu, kAXPressAction as CFString)
+        return response == .success
+    }
+}
+
 enum DictationDelivery {
     case inserted(String)
     case fallbackCopied
@@ -211,7 +240,7 @@ extension DictationInsertionTarget {
 
         let web = AX.isWebContent(element)
         let selectedTextWritable = AX.settable(element, kAXSelectedTextAttribute)
-        // Choose a route before writing. Some web editors acknowledge AXSelectedText without applying it.
+        // Choose once before writing; permitted general dictation prefers the menu transaction.
         let pasteFirst = InsertionPolicy.pasteFirst(allowed: allowPaste, web: web, bundleID: targetBundleID) && !forceSelectedTextForFixture
         recovery?.request?.route(selectedTextWritable && !pasteFirst ? .direct : allowPaste ? .paste : .none, allowPaste: allowPaste, web: web)
         if selectedTextWritable && !pasteFirst {
@@ -239,12 +268,12 @@ extension DictationInsertionTarget {
                 return .unconfirmed(L10n.text("insertion.pasteUnconfirmed"))
             }
         } catch {
-            // The paste transport only throws before posting Command–V.
+            // The transport throws only before issuing any menu action or key event.
             return .notDelivered(error.localizedDescription)
         }
     }
 
-    func pasteCompanionText(_ text: String, isCurrent: () -> Bool,
+    func pasteCompanionText(_ text: String, isCurrent: @escaping () -> Bool,
                             fallback: ClipboardPaste.Fallback?) async throws -> Delivery {
         guard initial.length == 0, validate(text: text) else {
             throw TalkError(L10n.text("insertion.companionCaretChanged"))
@@ -256,12 +285,8 @@ extension DictationInsertionTarget {
     }
 
     private func paste(_ text: String, expected: String, forCompanion: Bool,
-                       isCurrent: () -> Bool = { true }, fallback: ClipboardPaste.Fallback? = nil,
+                       isCurrent: @escaping () -> Bool = { true }, fallback: ClipboardPaste.Fallback? = nil,
                        recovery: ClipboardPaste.Recovery? = nil) async throws -> Delivery {
-        guard CGPreflightPostEventAccess() else {
-            recovery?.request?.clipboard(.rejected)
-            throw TalkError(L10n.text("insertion.pastePermission"))
-        }
         guard let down = CGEvent(keyboardEventSource: nil, virtualKey: 9, keyDown: true),
               let up = CGEvent(keyboardEventSource: nil, virtualKey: 9, keyDown: false) else {
             throw TalkError(L10n.text("insertion.pasteSafety"))
@@ -281,10 +306,18 @@ extension DictationInsertionTarget {
                 CGEventSource.flagsState(.combinedSessionState)
                     .intersection([.maskAlternate, .maskCommand, .maskControl, .maskShift]).isEmpty &&
                 isCurrent()
-        }, post: {
-            // The process chooses its responder when it handles this queued Command–V.
-            down.postToPid(self.pid)
-            up.postToPid(self.pid)
+        }, dispatch: { ownedChange in
+            let state = MenuPasteTransport.issue(discover: {
+                forCompanion ? PasteMenu.Discovery.unavailable : PasteMenu.find(pid: self.pid) {
+                    !Task.isCancelled && isCurrent() && self.validate(text: text)
+                }
+            }, safe: { !Task.isCancelled && isCurrent() && self.validate(text: text) },
+                ownsClipboard: { (recovery?.board ?? NSPasteboard.general).changeCount == ownedChange },
+                canKey: { CGPreflightPostEventAccess() }, press: { PasteMenu.issue($0) }, key: {
+                    down.postToPid(self.pid); up.postToPid(self.pid)
+                })
+            guard state != .stopped else { throw TalkError(L10n.text("insertion.targetOrClipboardChanged")) }
+            PipelineDiagnostics.shared.record("INSERT_MENU_DISPATCH", fields: ["state": String(describing: state)])
         })
         switch result {
         case .copiedWithoutPosting: return .copiedToMacClipboard

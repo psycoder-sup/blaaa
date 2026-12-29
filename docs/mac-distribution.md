@@ -73,4 +73,4 @@ FluidAudio의 Cohere Nano 경로에는 별도 Core ML 모델이 필요합니다.
 
 ## Preserved third-party notices
 
-The drag-install image includes the shipped `Resources/ThirdPartyNotices.txt` beside the app and Applications shortcut. This preserves the build 15 notice bytes (SHA-256 `50a2c9a3c9d1ada49a85b7fbbcac0d620db05d0e18343efd7cc69a453a9baba4`) and the app’s FluidAudio license. Model weights are not included.
+The drag-install image includes the shipped `Resources/ThirdPartyNotices.txt` beside the app and Applications shortcut. The notice header identifies the release version and build; component license and attribution texts are preserved. Release provenance records the source commit and notice checksum, and packaging verifies that the image carries the source notice bytes unchanged alongside the app’s FluidAudio license. Model weights are not included.

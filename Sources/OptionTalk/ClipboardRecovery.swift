@@ -132,7 +132,7 @@ extension NSPasteboard: InsertionPasteboard {}
 
     static func run(_ text: String, on clipboard: any InsertionPasteboard = NSPasteboard.general,
                     fallback: Fallback? = nil, recovery: Recovery? = nil, expectedClipboardChange: Int? = nil, verifyPaste: (() async -> Bool)? = nil,
-                    canPost: () -> Bool, post: () -> Void) async throws -> Outcome {
+                    canPost: () -> Bool, post: () throws -> Void = {}, dispatch: ((Int) throws -> Void)? = nil) async throws -> Outcome {
         if let pending = pendingRestore, pending.board.changeCount != pending.change { pendingRestore = nil }
         guard !busy, pendingRestore == nil, !Task.isCancelled, canPost() else {
             recovery?.request?.clipboard(.rejected)
@@ -177,8 +177,8 @@ extension NSPasteboard: InsertionPasteboard {}
             }
             throw TalkError(L10n.text("insertion.targetOrClipboardChanged"))
         }
+        if let dispatch { try dispatch(ownedChange) } else { try post() }
         recovery?.request?.clipboard(.posted)
-        post()
         // Keep the already queued event from reading the restored clipboard on cancellation.
         await Task.detached {
             try? await Task.sleep(for: .milliseconds(400))

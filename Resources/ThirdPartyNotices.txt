@@ -1,6 +1,6 @@
-Blaaa 1.0.2 (Build 15)
+Blaaa 1.0.9 (Build 22)
 Third-party notices
-Source revision 3ad0f2fcf5df68ebd3f8a776e1e6469fd114c51e
+Source revision: recorded in the release provenance alongside this distribution.
 
 This document accompanies the macOS distribution material for this build.
 The license and attribution texts below apply to their identified components.
