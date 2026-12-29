@@ -622,7 +622,7 @@ enum OnboardingInput: Equatable {
                 }
                 _ = machine.finish(id); cancelResources(); status = message; error = clipboardRestoreAvailable || (copyOutcome != nil && copyOutcome != .ready)
                 if case .fallbackCopied = result { clipboardRecovered.send() }
-                else if copyOutcome == .ready { clipboardRecovered.send() }
+                // An issued write can still arrive: keep recovery available without urging a duplicate paste.
             } catch { if machine.id == id { fail(error.localizedDescription, id: id) } }
         }
     }

@@ -1,4 +1,5 @@
 import AppKit
+import OptionTalkCore
 
 struct TalkError: Error { init(_ message: String) {} }
 enum L10n { static func text(_ key: String) -> String { key } }
@@ -36,6 +37,13 @@ enum L10n { static func text(_ key: String) -> String { key } }
             guard value else { fatalError("FAIL \(name)") }
             checks += 1; print("PASS \(name)")
         }
+        expect(InsertionPolicy.pasteFirst(allowed: true, web: false, bundleID: "com.openai.codex"), "ChatGPT native editor uses paste first")
+        expect(!InsertionPolicy.pasteFirst(allowed: false, web: true, bundleID: "com.openai.codex"), "disabled paste remains disabled")
+        expect(!InsertionPolicy.pasteFirst(allowed: true, web: false, bundleID: "other"), "other native apps retain direct route")
+        expect(InsertionPolicy.confirms(expected: "prefix\ninsert\nsuffix", actual: "prefix\r\ninsert\r\nsuffix"), "exact edit with canonical line terminators")
+        expect(!InsertionPolicy.confirms(expected: "prefix insert suffix", actual: "other prefix insert suffix"), "substring is not confirmation")
+        expect(!InsertionPolicy.confirms(expected: "prefix insert suffix", actual: "prefix insert insert suffix"), "duplicate is not confirmation")
+        expect(!InsertionPolicy.confirms(expected: "insert", actual: nil), "unreadable is not confirmation")
         let payload = "합성 final 😀"
         // This object models a known nonprotected current session, without any AX lookup.
         func setup() -> (MemoryBoard, ClipboardPaste.Recovery) {

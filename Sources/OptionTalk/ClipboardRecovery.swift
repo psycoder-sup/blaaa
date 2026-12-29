@@ -131,7 +131,7 @@ extension NSPasteboard: InsertionPasteboard {}
     }
 
     static func run(_ text: String, on clipboard: any InsertionPasteboard = NSPasteboard.general,
-                    fallback: Fallback? = nil, recovery: Recovery? = nil, expectedClipboardChange: Int? = nil, verifyPaste: (() -> Bool)? = nil,
+                    fallback: Fallback? = nil, recovery: Recovery? = nil, expectedClipboardChange: Int? = nil, verifyPaste: (() async -> Bool)? = nil,
                     canPost: () -> Bool, post: () -> Void) async throws -> Outcome {
         if let pending = pendingRestore, pending.board.changeCount != pending.change { pendingRestore = nil }
         guard !busy, pendingRestore == nil, !Task.isCancelled, canPost() else {
@@ -183,8 +183,9 @@ extension NSPasteboard: InsertionPasteboard {}
         await Task.detached {
             try? await Task.sleep(for: .milliseconds(400))
         }.value
-        if let verifyPaste, Task.isCancelled || !verifyPaste() {
-            return .unconfirmed
+        if let verifyPaste {
+            guard !Task.isCancelled else { return .unconfirmed }
+            guard await verifyPaste() else { return .unconfirmed }
         }
         return .posted
     }

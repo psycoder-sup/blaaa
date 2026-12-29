@@ -93,6 +93,18 @@ public struct TargetFingerprint: Equatable {
     }
 }
 public enum InsertionPolicy {
+    public static func pasteFirst(allowed: Bool, web: Bool, bundleID: String?) -> Bool {
+        allowed && (web || bundleID == "com.openai.codex")
+    }
+    /// Only canonical line terminators may differ; all content and its position must match.
+    public static func confirms(expected: String, actual: String?) -> Bool {
+        guard let actual else { return false }
+        func canonical(_ value: String) -> String {
+            value.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        }
+        return canonical(expected).utf16.elementsEqual(canonical(actual).utf16)
+    }
+
     public static func editableField(enabled: Bool?, textRole: Bool, writable: Bool) -> Bool {
         enabled != false && textRole && writable
     }
