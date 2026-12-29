@@ -117,6 +117,7 @@ import XCTest
         XCTAssertEqual(fixture.board.string(forType: .string), RecoveryFixture.corrected)
         XCTAssertEqual(fixture.pasteboard.writes, 1)
         XCTAssertEqual(fixture.model.status, L10n.text("recovery.unconfirmedReady"))
+        XCTAssertEqual(fixture.recoveryEvents, 0)
         XCTAssertEqual(fixture.model.text, RecoveryFixture.corrected)
     }
 
@@ -207,7 +208,7 @@ import XCTest
             target.complete(.unconfirmed("Posted paste could not be confirmed"))
             try await fixture.finish()
             XCTAssertEqual(fixture.model.text, RecoveryFixture.corrected)
-            XCTAssertEqual(fixture.recoveryEvents, 1)
+            XCTAssertEqual(fixture.recoveryEvents, 0)
 
             XCTAssertEqual(fixture.board.string(forType: .string), RecoveryFixture.corrected)
             XCTAssertEqual(fixture.pasteboard.writes, 3)
@@ -218,7 +219,7 @@ import XCTest
             XCTAssertEqual(Array(editor.string.utf16), Array(expected.utf16))
             XCTAssertEqual(posts, 1)
             XCTAssertEqual(target.attempts, 1)
-            XCTAssertEqual(fixture.recoveryEvents, 1)
+            XCTAssertEqual(fixture.recoveryEvents, 0)
         }
     }
 

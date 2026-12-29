@@ -212,7 +212,7 @@ extension DictationInsertionTarget {
         let web = AX.isWebContent(element)
         let selectedTextWritable = AX.settable(element, kAXSelectedTextAttribute)
         // Choose a route before writing. Some web editors acknowledge AXSelectedText without applying it.
-        let pasteFirst = allowPaste && web && !forceSelectedTextForFixture
+        let pasteFirst = InsertionPolicy.pasteFirst(allowed: allowPaste, web: web, bundleID: targetBundleID) && !forceSelectedTextForFixture
         recovery?.request?.route(selectedTextWritable && !pasteFirst ? .direct : allowPaste ? .paste : .none, allowPaste: allowPaste, web: web)
         if selectedTextWritable && !pasteFirst {
             guard !Task.isCancelled, validate(text: text) else {
@@ -223,10 +223,7 @@ extension DictationInsertionTarget {
             recovery?.request?.response(result.rawValue)
             PipelineDiagnostics.shared.record("AX_INSERT_RESPONSE", fields: ["pid": String(pid), "code": String(result.rawValue), "web": String(web)])
             // Any issued write can be asynchronous. Read it back, but never send a second write.
-            if (AX.get(element, kAXValueAttribute) as? String)?.utf16.elementsEqual(expected.utf16) != true {
-                try? await Task.sleep(nanoseconds: 180_000_000)
-            }
-            if !Task.isCancelled, verifyValue(expected, route: "ax", textLength: text.count, request: recovery?.request) {
+            if !Task.isCancelled, await verifyEventually(expected, route: "ax", textLength: text.count, request: recovery?.request) {
                 return .inserted(L10n.text("insertion.confirmed"))
             }
             return .unconfirmed(L10n.text("insertion.unconfirmed"))
@@ -278,7 +275,7 @@ extension DictationInsertionTarget {
                                                   recovery: recovery,
                                                   expectedClipboardChange: recovery?.expectedChange,
                                                   verifyPaste: forCompanion ? nil : {
-            self.verifyValue(expected, route: "paste", textLength: text.count, request: recovery?.request)
+            await self.verifyEventually(expected, route: "paste", textLength: text.count, request: recovery?.request)
         }, canPost: {
             self.validate(text: text) &&
                 CGEventSource.flagsState(.combinedSessionState)
@@ -304,9 +301,30 @@ extension DictationInsertionTarget {
         return .inserted
     }
 
+    private func verificationTargetIsCurrent() -> Bool {
+        guard !Task.isCancelled, AXIsProcessTrusted(), !application.isTerminated,
+              let front = NSWorkspace.shared.frontmostApplication,
+              front.processIdentifier == pid, front.launchDate == launchDate,
+              let focused = AX.focused(in: pid), CFEqual(focused, element),
+              let currentWindow = AX.containingWindow(of: focused), CFEqual(currentWindow, window),
+              !AX.isSecure(focused) else { return false }
+        return true
+    }
+
+    private func verifyEventually(_ expected: String, route: String, textLength: Int,
+                                  request: InsertionRequest?) async -> Bool {
+        // Read only: never reissue a write after an ambiguous acknowledgement.
+        for attempt in 0..<4 {
+            guard verificationTargetIsCurrent() else { return false }
+            if verifyValue(expected, route: route, textLength: textLength, request: request) { return true }
+            if attempt < 3 { try? await Task.sleep(for: .milliseconds(80)) }
+        }
+        return false
+    }
+
     private func verifyValue(_ expected: String, route: String, textLength: Int, request: InsertionRequest? = nil) -> Bool {
         let actual = AX.get(element, kAXValueAttribute) as? String
-        if actual?.utf16.elementsEqual(expected.utf16) == true {
+        if InsertionPolicy.confirms(expected: expected, actual: actual) {
             request?.verification(.verified, route: route == "ax" ? .direct : .paste)
             PipelineDiagnostics.shared.record("AX_INSERT_VERIFIED", fields: ["pid": String(pid), "characters": String(textLength), "route": route])
             return true
